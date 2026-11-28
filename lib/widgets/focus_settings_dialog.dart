@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import '../engine/plan_completion.dart';
@@ -97,37 +95,19 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('오늘의 지난 계획을 모두 완료하면 선택한 앱을 다시 사용할 수 있어요.'),
-            if (Platform.isAndroid) ...[
-              if (!_enabled)
-                TextButton(
-                  onPressed: _openAccessibility,
-                  child: const Text('접근성 설정에서 스케줄러 허용'),
-                ),
-              TextField(
-                decoration: const InputDecoration(
-                  labelText: '설치된 앱 검색',
-                  prefixIcon: Icon(Icons.search),
-                ),
-                onChanged: (value) =>
-                    setState(() => _search = value.trim().toLowerCase()),
+            if (!_enabled)
+              TextButton(
+                onPressed: _openAccessibility,
+                child: const Text('접근성 설정에서 스케줄러 허용'),
               ),
-            ] else
-              TextButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () => _change(() async {
-                        final file = await PlanCompletion.chooseWindowsApp();
-                        if (file == null) return null;
-                        return {
-                          ..._selected.where(
-                            (id) => id.toLowerCase() != file.toLowerCase(),
-                          ),
-                          file,
-                        };
-                      }),
-                icon: const Icon(Icons.add),
-                label: const Text('실행 파일 선택'),
+            TextField(
+              decoration: const InputDecoration(
+                labelText: '설치된 앱 검색',
+                prefixIcon: Icon(Icons.search),
               ),
+              onChanged: (value) =>
+                  setState(() => _search = value.trim().toLowerCase()),
+            ),
             if (error != null) Text(error),
             const SizedBox(height: 8),
             Expanded(

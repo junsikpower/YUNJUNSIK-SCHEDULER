@@ -21,9 +21,9 @@ class PlanChecklist extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (limit != null) const Divider(height: 28),
-            Text('오늘의 지난 계획', style: Theme.of(context).textTheme.titleSmall),
+            Text('오늘의 계획 완료 체크', style: Theme.of(context).textTheme.titleSmall),
             if (items.isEmpty)
-              const Text('아직 완료를 확인할 계획이 없어요.')
+              const Text('아직 체크할 오늘 계획이 없어요. 오늘 계획 시간이 지나면 여기에 표시돼요.')
             else ...[
               Text(remaining == 0 ? '모두 완료했어요.' : '미완료 $remaining개'),
               for (final item in items)

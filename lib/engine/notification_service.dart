@@ -101,6 +101,11 @@ class NotificationService {
         appName: '윤준식 스케줄러',
         shortcutPolicy: ShortcutPolicy.requireCreate,
       );
+      try {
+        await PlanCompletion.browser.start(openAlarmCenter: _openAlarmCenter);
+      } catch (e) {
+        _log('브라우저 확장 연결을 열 수 없어요: $e');
+      }
       if (const bool.fromEnvironment('dart.vm.product')) {
         final result = await Process.run('reg', [
           'add',
@@ -139,20 +144,7 @@ class NotificationService {
         await reconcile();
       }
       if (call.method == 'openAlarmCenter') {
-        alarmCenterRequest.value++;
-      }
-      if (call.method == 'appBlocked' && Platform.isWindows) {
-        final notice = LocalNotification(
-          identifier: 'tta-focus-blocked',
-          title: '오늘의 지난 계획을 확인하세요',
-          body: '알림 센터에서 완료를 체크하면 앱을 열 수 있어요.',
-        );
-        notice.onClick = () async {
-          alarmCenterRequest.value++;
-          await windowManager.show();
-          await windowManager.focus();
-        };
-        await notice.show();
+        _openAlarmCenter();
       }
     });
     if (Platform.isAndroid) {
@@ -168,7 +160,22 @@ class NotificationService {
   static Future<void> openInitialAlarmCenter() async {
     if (Platform.isAndroid &&
         await channel.invokeMethod<bool>('takeAlarmCenterRequest') == true) {
-      alarmCenterRequest.value++;
+      _openAlarmCenter();
+    }
+  }
+
+  static void _openAlarmCenter() {
+    scheduleNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+    alarmCenterRequest.value++;
+    if (Platform.isWindows) {
+      unawaited(() async {
+        try {
+          await windowManager.show();
+          await windowManager.focus();
+        } catch (e) {
+          _log('알림 센터 창을 열 수 없어요: $e');
+        }
+      }());
     }
   }
 
@@ -199,7 +206,7 @@ class NotificationService {
     _refreshing = true;
     try {
       await onReconcile?.call();
-      await _refreshChecklist();
+      await refreshCompletion();
       await _pump();
     } catch (e) {
       _log('복귀 동기화 대기: $e');
@@ -262,7 +269,7 @@ class NotificationService {
                 });
             _success = (result?['scheduled'] as num?)?.toInt() ?? 0;
           }
-          await _refreshChecklist();
+          await refreshCompletion(events);
           await _pump();
           await refreshDiagnostics();
         });
@@ -278,8 +285,8 @@ class NotificationService {
       if (_initialized &&
           (_lastChecklistRefresh == null ||
               now.difference(_lastChecklistRefresh!).abs() >=
-                  const Duration(seconds: 5))) {
-        await _refreshChecklist();
+                  Duration(seconds: Platform.isWindows ? 1 : 5))) {
+        await refreshCompletion();
       }
       _runDueFallback(now);
       if (_events.isEmpty) return;
@@ -324,11 +331,11 @@ class NotificationService {
     }
   }
 
-  static Future<void> _refreshChecklist() async {
-    if (!_initialized || !PlanCompletion.supported) return;
+  static Future<void> refreshCompletion([List<ScheduleEvent>? events]) async {
+    if (!_initialized || (!Platform.isAndroid && !Platform.isWindows)) return;
     _lastChecklistRefresh = DateTime.now();
     try {
-      await PlanCompletion.refresh(_events);
+      await PlanCompletion.refresh(events);
     } catch (e) {
       _log('완료 체크 동기화 대기: $e');
     }
@@ -427,6 +434,10 @@ class NotificationService {
                 ),
                 actions: [
                   TextButton(
+                    onPressed: _openAlarmCenter,
+                    child: const Text('알림 센터'),
+                  ),
+                  TextButton(
                     onPressed: () => Navigator.pop(context),
                     child: const Text('닫기'),
                   ),
@@ -465,5 +476,6 @@ class NotificationService {
 
   static void dispose() {
     _ticker?.cancel();
+    if (Platform.isWindows) unawaited(PlanCompletion.browser.stop());
   }
 }

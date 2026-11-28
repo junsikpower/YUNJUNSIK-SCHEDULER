@@ -1,12 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 import '../engine/firestore_service.dart';
 import '../engine/schedule_parser.dart';
 import '../engine/schedule_events.dart';
 import '../engine/notification_service.dart';
-import '../engine/plan_completion.dart';
 import '../widgets/focus_settings_dialog.dart';
 import '../widgets/plan_checklist.dart';
+import '../widgets/site_focus_dialog.dart';
 
 /// 알람 센터 화면
 /// - 시스템이 자동으로 예약한 오늘의 알람 목록을 확인하는 화면
@@ -85,13 +87,21 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const PlanChecklist(),
-                    if (PlanCompletion.supported)
+                    if (Platform.isWindows || Platform.isAndroid)
                       TextButton.icon(
-                        icon: const Icon(Icons.apps_outlined),
-                        label: const Text('차단할 앱 선택'),
+                        icon: Icon(
+                          Platform.isWindows
+                              ? Icons.language
+                              : Icons.apps_outlined,
+                        ),
+                        label: Text(
+                          Platform.isWindows ? '차단할 사이트 설정' : '차단할 앱 선택',
+                        ),
                         onPressed: () => showDialog<void>(
                           context: context,
-                          builder: (_) => const FocusSettingsDialog(),
+                          builder: (_) => Platform.isWindows
+                              ? const SiteFocusDialog()
+                              : const FocusSettingsDialog(),
                         ),
                       ),
                   ],

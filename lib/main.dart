@@ -127,6 +127,7 @@ class _MainShellState extends State<MainShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (alarmCenterRequest.value != 0) _currentIndex = 2;
     editRequestNotifier.addListener(_showEditor);
     alarmCenterRequest.addListener(_showAlarmCenter);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -147,7 +148,12 @@ class _MainShellState extends State<MainShell>
   }
 
   void _showAlarmCenter() {
-    if (mounted) setState(() => _currentIndex = 2);
+    if (mounted) _selectTab(2);
+  }
+
+  void _selectTab(int index) {
+    setState(() => _currentIndex = index);
+    if (index == 2) NotificationService.refreshCompletion();
   }
 
   @override
@@ -326,7 +332,7 @@ class _MainShellState extends State<MainShell>
   Widget _sidebarItem(int index, IconData icon, String label) {
     final isSelected = _currentIndex == index;
     return GestureDetector(
-      onTap: () => setState(() => _currentIndex = index),
+      onTap: () => _selectTab(index),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -421,7 +427,7 @@ class _MainShellState extends State<MainShell>
   Widget _tabItem(int index, IconData icon, String label) {
     final isSelected = _currentIndex == index;
     return GestureDetector(
-      onTap: () => setState(() => _currentIndex = index),
+      onTap: () => _selectTab(index),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),

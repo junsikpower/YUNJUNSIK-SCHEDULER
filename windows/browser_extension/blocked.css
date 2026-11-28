@@ -1,0 +1,37 @@
+:root {
+  font-family: "Segoe UI", "Malgun Gothic", sans-serif;
+  color: #23344a;
+  background: #edf5ff;
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  padding: 16vh 24px 24px;
+}
+
+main {
+  max-width: 35rem;
+  margin: auto;
+  padding: 32px;
+  border: 1px solid #cfdeed;
+  border-radius: 16px;
+  background: #fff;
+}
+
+h1 { margin-top: 0; font-size: 1.55rem; }
+p { line-height: 1.6; }
+
+button {
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #245ba0;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+button:focus-visible { outline: 3px solid #245ba0; outline-offset: 3px; }
+#status:empty { display: none; }
