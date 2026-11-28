@@ -1,5 +1,53 @@
 package com.ttascheduler.tta_scheduler
 
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import org.json.JSONObject
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    private var bridge: MethodChannel? = null
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        bridge = MethodChannel(engine.dartExecutor.binaryMessenger, "tta/scheduler")
+        bridge!!.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "replaceAlarms" -> result.success(ScheduleRuntime.replace(this, call.argument<String>("events") ?: "[]", call.argument<Number>("revision")?.toLong() ?: 0))
+                    "setEnabled" -> { ScheduleRuntime.setEnabled(this, call.argument<Number>("id")!!.toInt(), call.argument<Boolean>("enabled") == true); result.success(null) }
+                    "status" -> result.success(ScheduleRuntime.status(this))
+                    "setMonitorEnabled" -> { ScheduleRuntime.setMonitorEnabled(this, call.argument<Boolean>("enabled") == true); result.success(ScheduleRuntime.status(this)) }
+                    "syncNow" -> ScheduleRuntime.sync(this) { result.success(ScheduleRuntime.status(this)) }
+                    "requestBatteryPermission" -> { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))); result.success(null) }
+                    "openAppSettings" -> { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))); result.success(null) }
+                    "takeEditRequest" -> result.success(takeEdit())
+                    "requestOverlayPermission" -> { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))); result.success(null) }
+                    "requestFullScreenPermission" -> { if (Build.VERSION.SDK_INT >= 34) startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))); result.success(null) }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) { result.error("scheduler", e.message, null) }
+        }
+        // Spark mode uses a direct change listener; no unused FCM token writes.
+        ScheduleRuntime.ensureSyncJob(this)
+    }
+    private fun takeEdit(): Map<String, Any>? {
+        val raw = intent?.getStringExtra("editEvent") ?: return null
+        intent.removeExtra("editEvent")
+        val event = JSONObject(raw)
+        return mapOf("dateLabel" to event.optString("dateLabel"), "sourceText" to event.optString("sourceText"))
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeEdit()?.let { bridge?.invokeMethod("editPlan", it) }
+    }
+    override fun onResume() {
+        super.onResume()
+        ScheduleRuntime.startMonitor(this)
+        bridge?.invokeMethod("resumed", null)
+    }
+}

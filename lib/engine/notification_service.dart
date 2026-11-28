@@ -1,585 +1,319 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:local_notifier/local_notifier.dart';
-import 'package:timezone/data/latest_all.dart' as tz;
-import 'package:timezone/timezone.dart' as tz;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'schedule_parser.dart';
+import 'schedule_events.dart';
 
-/// 앱 전역에서 알림바(팝업)를 띄우기 위한 키
-final GlobalKey<ScaffoldMessengerState> globalMessengerKey =
-    GlobalKey<ScaffoldMessengerState>();
+final globalMessengerKey = GlobalKey<ScaffoldMessengerState>();
+final editRequestNotifier = ValueNotifier<Map<String, dynamic>?>(null);
 
 class NotificationRuntimeReport {
   final DateTime updatedAt;
-  final bool? androidNotificationPermission;
-  final bool? androidExactAlarmAllowed;
-  final int requestedCount;
-  final int successCount;
-  final int failedCount;
-  final int pendingCount;
+  final bool? androidNotificationPermission, androidExactAlarmAllowed;
+  final int requestedCount, successCount, failedCount, pendingCount;
   final List<String> logs;
-
   const NotificationRuntimeReport({
     required this.updatedAt,
-    required this.androidNotificationPermission,
-    required this.androidExactAlarmAllowed,
-    required this.requestedCount,
-    required this.successCount,
-    required this.failedCount,
-    required this.pendingCount,
-    required this.logs,
+    this.androidNotificationPermission,
+    this.androidExactAlarmAllowed,
+    this.requestedCount = 0,
+    this.successCount = 0,
+    this.failedCount = 0,
+    this.pendingCount = 0,
+    this.logs = const [],
   });
-
-  factory NotificationRuntimeReport.initial() {
-    return NotificationRuntimeReport(
-      updatedAt: DateTime.now(),
-      androidNotificationPermission: null,
-      androidExactAlarmAllowed: null,
-      requestedCount: 0,
-      successCount: 0,
-      failedCount: 0,
-      pendingCount: 0,
-      logs: const [],
-    );
-  }
+  factory NotificationRuntimeReport.initial() =>
+      NotificationRuntimeReport(updatedAt: DateTime.now());
 }
 
 class NotificationService {
-  static const int legacyTestAlarmId = 900001;
-  static const String _channelId = 'tta_alarm_channel';
-  static const String _channelName = 'TTA 알림';
-  static const String _channelDescription = '일정 시작/종료 및 데일리 브리핑 알림';
-
-  static final FlutterLocalNotificationsPlugin _localNotificationsPlugin =
-      FlutterLocalNotificationsPlugin();
-
-  // 앱이 켜져 있을 때 (노트북 등) 정확한 타이머로 알림을 띄워주는 리스트
-  static final Map<int, Timer> _activeTimers = {};
-
-  static final ValueNotifier<NotificationRuntimeReport> diagnosticsNotifier =
-      ValueNotifier<NotificationRuntimeReport>(NotificationRuntimeReport.initial());
-
-  static final List<String> _diagnosticLogs = [];
-  static bool? _androidNotificationPermission;
-  static bool? _androidExactAlarmAllowed;
-  static int _requestedCount = 0;
-  static int _successCount = 0;
-  static int _failedCount = 0;
-  static int _pendingCount = 0;
-
-  static void _log(String message) {
-    final line =
-        '[${DateTime.now().toIso8601String()}] NotificationService: $message';
-    debugPrint(line);
-    _diagnosticLogs.add(line);
-    if (_diagnosticLogs.length > 120) {
-      _diagnosticLogs.removeRange(0, _diagnosticLogs.length - 120);
-    }
+  static const channel = MethodChannel('tta/scheduler');
+  static final diagnosticsNotifier = ValueNotifier(
+    NotificationRuntimeReport.initial(),
+  );
+  static final _plugin = FlutterLocalNotificationsPlugin();
+  static final _logs = <String>[];
+  static final _disabled = <int>{};
+  static List<ScheduleEvent> _events = [];
+  static Timer? _ticker;
+  static DateTime? _checkpoint;
+  static Future<void> _queue = Future.value();
+  static bool _pumping = false;
+  static bool _initialized = false;
+  static bool _refreshing = false;
+  static int _generation = 0;
+  static int currentRevision = 0;
+  static Future<void> Function()? onReconcile;
+  @visibleForTesting
+  static void resetForTesting(DateTime checkpoint) {
+    _ticker?.cancel();
+    _ticker = null;
+    _checkpoint = checkpoint;
+    _queue = Future.value();
+    _pumping = false;
+    _refreshing = false;
+    _generation = 0;
+    _events = [];
+    onReconcile = null;
   }
 
-  static void _publishDiagnostics() {
-    diagnosticsNotifier.value = NotificationRuntimeReport(
-      updatedAt: DateTime.now(),
-      androidNotificationPermission: _androidNotificationPermission,
-      androidExactAlarmAllowed: _androidExactAlarmAllowed,
-      requestedCount: _requestedCount,
-      successCount: _successCount,
-      failedCount: _failedCount,
-      pendingCount: _pendingCount,
-      logs: List<String>.from(_diagnosticLogs),
-    );
+  static bool? _notifications, _exact;
+  static int _requested = 0, _success = 0;
+
+  static void _log(String value) {
+    _logs.add('${DateTime.now().toIso8601String()} $value');
+    if (_logs.length > 60) _logs.removeAt(0);
   }
 
-  static Future<void> refreshDiagnostics() async {
-    if (!Platform.isAndroid) {
-      _publishDiagnostics();
-      return;
-    }
-
-    final androidPlugin = _localNotificationsPlugin
-        .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-    _androidNotificationPermission =
-        await androidPlugin?.areNotificationsEnabled();
-    _androidExactAlarmAllowed =
-        await androidPlugin?.canScheduleExactNotifications();
-
-    try {
-      _pendingCount =
-          (await _localNotificationsPlugin.pendingNotificationRequests()).length;
-    } catch (e) {
-      _log('pendingNotificationRequests 조회 실패: $e');
-    }
-    _publishDiagnostics();
-  }
-
+  static Future<void> initializeForBackground() => initialize();
   static Future<void> initialize() async {
-    // 타임존 초기화 (스케줄링에 필수)
-    tz.initializeTimeZones();
-    tz.setLocalLocation(tz.getLocation('Asia/Seoul'));
-
-    // OS별 알림 설정
-    const AndroidInitializationSettings androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
-
-    const InitializationSettings initSettings = InitializationSettings(
-      android: androidSettings,
-      iOS: DarwinInitializationSettings(),
-      macOS: DarwinInitializationSettings(),
+    if (_initialized) return;
+    _initialized = true;
+    final prefs = await SharedPreferences.getInstance();
+    _disabled.addAll(
+      (prefs.getStringList('tta_disabled_events') ?? []).map(int.parse),
     );
-
-    try {
-      await _localNotificationsPlugin.initialize(initSettings);
-      _log('플러그인 initialize 완료');
-
-      // 안드로이드 13 버전 이상의 경우 권한 요청
-      if (Platform.isAndroid) {
-        final androidPlugin = _localNotificationsPlugin
-            .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin>();
-
-        if (androidPlugin != null) {
-          await androidPlugin.createNotificationChannel(
-            const AndroidNotificationChannel(
-              _channelId,
-              _channelName,
-              description: _channelDescription,
-              importance: Importance.max,
-              playSound: true,
-              enableVibration: true,
-            ),
-          );
-          _log('안드로이드 알림 채널 생성/확인 완료');
-        }
-
-        _androidNotificationPermission =
-            await androidPlugin?.areNotificationsEnabled();
-        _log('초기 알림 권한 상태: $_androidNotificationPermission');
-
-        final notifRequestResult =
-            await androidPlugin?.requestNotificationsPermission();
-        _log('알림 권한 요청 결과: $notifRequestResult');
-
-        _androidNotificationPermission =
-            await androidPlugin?.areNotificationsEnabled();
-        _log('요청 후 알림 권한 상태: $_androidNotificationPermission');
-
-        _androidExactAlarmAllowed =
-            await androidPlugin?.canScheduleExactNotifications();
-        _log('초기 Exact Alarm 허용 상태: $_androidExactAlarmAllowed');
-
-        final exactRequestResult =
-            await androidPlugin?.requestExactAlarmsPermission();
-        _log('Exact Alarm 권한 요청 결과: $exactRequestResult');
-
-        _androidExactAlarmAllowed =
-            await androidPlugin?.canScheduleExactNotifications();
-        _log('요청 후 Exact Alarm 허용 상태: $_androidExactAlarmAllowed');
-      }
-    } catch (e) {
-      _log('initialize 실패: $e');
-    }
-
-    await clearLegacyTestAlarm();
-    await refreshDiagnostics();
-
-    // 윈도우 전용 알람 부품 초기화
+    final stamp = prefs.getInt('tta_delivery_checkpoint');
+    _checkpoint = stamp == null
+        ? DateTime.now()
+        : DateTime.fromMillisecondsSinceEpoch(stamp);
     if (Platform.isWindows) {
-      try {
-        await localNotifier.setup(appName: '윤준식 스케줄러', shortcutPolicy: ShortcutPolicy.requireCreate);
-        _log('Windows local_notifier setup 완료');
-      } catch (e) {
-        _log('Windows local_notifier setup 실패: $e');
-      }
-    }
-  }
-
-  /// 앱 UI가 올라온 직후 호출하여 권한 팝업이 확실히 뜨도록 보강
-  static Future<void> requestPermissionsOnAppStart() async {
-    if (!Platform.isAndroid) return;
-
-    final androidPlugin = _localNotificationsPlugin
-        .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-    if (androidPlugin == null) return;
-
-    try {
-      final enabledBefore = await androidPlugin.areNotificationsEnabled();
-      _log('앱 시작 후 권한 재확인(요청 전): $enabledBefore');
-
-      if (enabledBefore != true) {
-        final notifRequestResult =
-            await androidPlugin.requestNotificationsPermission();
-        _log('앱 시작 후 알림 권한 요청 결과: $notifRequestResult');
-      }
-
-      final exactAllowedBefore =
-          await androidPlugin.canScheduleExactNotifications();
-      _log('앱 시작 후 Exact Alarm 상태(요청 전): $exactAllowedBefore');
-      if (exactAllowedBefore != true) {
-        final exactRequestResult =
-            await androidPlugin.requestExactAlarmsPermission();
-        _log('앱 시작 후 Exact Alarm 권한 요청 결과: $exactRequestResult');
-      }
-
-      _androidNotificationPermission =
-          await androidPlugin.areNotificationsEnabled();
-      _androidExactAlarmAllowed =
-          await androidPlugin.canScheduleExactNotifications();
-    } catch (e) {
-      _log('앱 시작 후 권한 요청 실패: $e');
-    }
-
-    await refreshDiagnostics();
-  }
-
-  /// 새로운 파싱 데이터가 들어오면 모든 알림을 재설정
-  static Future<void> scheduleAlarms(List<DayPlan> dayPlans) async {
-    _requestedCount = 0;
-    _successCount = 0;
-    _failedCount = 0;
-
-    // 1. 기존 잔여 알람 모두 취소
-    try {
-      await _localNotificationsPlugin.cancelAll();
-      _log('기존 시스템 알림 전체 취소 완료');
-    } catch (_) {
-      // 윈도우 등 플러그인 미지원 플랫폼의 에러를 조용히 넘깁니다.
-      _log('cancelAll 실패(지원 플랫폼/상태 확인 필요)');
-    }
-    for (var timer in _activeTimers.values) {
-      timer.cancel();
-    }
-    _activeTimers.clear();
-
-    await clearLegacyTestAlarm();
-
-    final today = DateTime.now();
-    final activePlan = ScheduleParser.pickActivePlan(dayPlans, now: today);
-    if (activePlan == null) {
-      await refreshDiagnostics();
-      return;
-    }
-
-    final baseDate = ScheduleParser.resolvePlanDate(activePlan.dateLabel, today);
-    int notificationId = 0;
-
-    // 💡 활성 섹션의 첫 일정 시작 30분 전 다이제스트
-    DateTime? firstStart;
-    for (final block in activePlan.blocks) {
-      if (block.startTime == null) continue;
-      final candidate = DateTime(
-        baseDate.year,
-        baseDate.month,
-        baseDate.day,
-        block.startTime!.hour,
-        block.startTime!.minute,
+      await localNotifier.setup(
+        appName: '윤준식 스케줄러',
+        shortcutPolicy: ShortcutPolicy.requireCreate,
       );
-      if (firstStart == null || candidate.isBefore(firstStart)) {
-        firstStart = candidate;
+      if (const bool.fromEnvironment('dart.vm.product')) {
+        final result = await Process.run('reg', [
+          'add',
+          r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
+          '/v',
+          'TtaSchedulerV2',
+          '/t',
+          'REG_SZ',
+          '/d',
+          '"${Platform.resolvedExecutable}"',
+          '/f',
+        ]);
+        if (result.exitCode != 0) _log('로그인 시 자동 실행 등록을 확인해주세요.');
       }
     }
-
-    final digestTime = firstStart?.subtract(const Duration(minutes: 30));
-    if (digestTime != null && digestTime.isAfter(today)) {
-      final digestBody = _buildDigestBody(activePlan);
-      final ok = await _scheduleExactTime(
-        id: notificationId++,
-        time: digestTime,
-        title: '💕 오늘 하루 브리핑',
-        body: digestBody,
+    if (Platform.isAndroid) {
+      await _plugin.initialize(
+        const InitializationSettings(
+          android: AndroidInitializationSettings('@drawable/ic_stat_planner'),
+        ),
       );
-      _requestedCount++;
-      if (ok) {
-        _successCount++;
-      } else {
-        _failedCount++;
+      // Remove reservations owned by the previous plugin receiver once, before
+      // handing ownership to the native scheduler. Digests use separate slots.
+      if (prefs.getBool('tta_native_migrated') != true) {
+        await _plugin.cancelAll();
+        await prefs.setBool('tta_native_migrated', true);
       }
     }
-
-    // 💡 개별 알림 등록
-    for (var block in activePlan.blocks) {
-      if (block.startTime != null) {
-        final sTime = DateTime(
-          baseDate.year,
-          baseDate.month,
-          baseDate.day,
-          block.startTime!.hour,
-          block.startTime!.minute,
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'editPlan') {
+        editRequestNotifier.value = Map<String, dynamic>.from(
+          call.arguments as Map,
         );
-        if (sTime.isAfter(today)) {
-          final ok = await _scheduleExactTime(
-            id: notificationId++,
-            time: sTime,
-            title: '🔔 알림',
-            body: block.rawText.split('\n').first.trim(),
-          );
-          _requestedCount++;
-          if (ok) {
-            _successCount++;
-          } else {
-            _failedCount++;
-          }
-        }
       }
-
-      if (block.endTime != null) {
-        DateTime? eTime;
-        if (block.isOvernight) {
-          eTime = ScheduleParser.getOvernightEndTime(block, baseDate);
-        } else {
-          eTime = DateTime(
-            baseDate.year,
-            baseDate.month,
-            baseDate.day,
-            block.endTime!.hour,
-            block.endTime!.minute,
-          );
-        }
-
-        if (eTime != null && eTime.isAfter(today)) {
-          final ok = await _scheduleExactTime(
-            id: notificationId++,
-            time: eTime,
-            title: '🔔 종료 알림',
-            body: '${block.rawText.split('\n').first.trim()} 시간 종료됨',
-          );
-          _requestedCount++;
-          if (ok) {
-            _successCount++;
-          } else {
-            _failedCount++;
-          }
-        }
-      }
-    }
-
-    await refreshDiagnostics();
-    _log('알림 예약 요청 완료: requested=$_requestedCount, success=$_successCount, failed=$_failedCount, pending=$_pendingCount');
-    _publishDiagnostics();
-  }
-
-  static Future<void> clearLegacyTestAlarm() async {
-    try {
-      await _localNotificationsPlugin.cancel(legacyTestAlarmId);
-      _log('레거시 테스트 알림 취소 완료(id=$legacyTestAlarmId)');
-    } catch (e) {
-      _log('레거시 테스트 알림 취소 실패(id=$legacyTestAlarmId): $e');
-    }
-
-    final timer = _activeTimers.remove(legacyTestAlarmId);
-    timer?.cancel();
-  }
-
-  static Future<void> cancelAlarmById(int id) async {
-    try {
-      await _localNotificationsPlugin.cancel(id);
-      _log('개별 알림 취소 완료(id=$id)');
-    } catch (e) {
-      _log('개별 알림 취소 실패(id=$id): $e');
-    }
-
-    final timer = _activeTimers.remove(id);
-    timer?.cancel();
-
-    await refreshDiagnostics();
-    _publishDiagnostics();
-  }
-
-  static String _buildDigestBody(DayPlan plan) {
-    final lines = <String>[];
-
-    for (final block in plan.blocks) {
-      final raw = block.rawText.trim();
-      if (raw.isNotEmpty) {
-        lines.add(raw);
-      }
-    }
-
-    if (plan.memos.isNotEmpty) {
-      lines.add('[메모]');
-      for (final memo in plan.memos) {
-        final normalized = memo.trim();
-        if (normalized.isNotEmpty) {
-          lines.add(normalized);
-        }
-      }
-    }
-
-    if (lines.isEmpty) {
-      return '오늘 등록된 일정이 없습니다.';
-    }
-
-    const maxLength = 450;
-    final full = lines.join('\n');
-    if (full.length <= maxLength) {
-      return full;
-    }
-    return '${full.substring(0, maxLength)}\n...(이하 생략)';
-  }
-
-  /// 실제 시스템 알림 등록 + 인앱 타이머 등록
-  static Future<bool> _scheduleExactTime({
-    required int id,
-    required DateTime time,
-    required String title,
-    required String body,
-  }) async {
-    bool scheduledToSystem = false;
-
-    // 1. 모바일 기기용 (안드로이드/iOS) 백그라운드 OS 시스템 알람 등록
-    if (!Platform.isWindows) {
-      try {
-        if (Platform.isAndroid) {
-          final exactAllowed = _androidExactAlarmAllowed ?? false;
-
-          if (exactAllowed) {
-            await _scheduleWithMode(
-              id: id,
-              time: time,
-              title: title,
-              body: body,
-              mode: AndroidScheduleMode.exactAllowWhileIdle,
-            );
-            scheduledToSystem = true;
-            _log('[$id] exactAllowWhileIdle 예약 성공 @ $time');
-          } else {
-            await _scheduleWithMode(
-              id: id,
-              time: time,
-              title: title,
-              body: body,
-              mode: AndroidScheduleMode.inexactAllowWhileIdle,
-            );
-            scheduledToSystem = true;
-            _log('[$id] Exact 거부 상태 -> inexactAllowWhileIdle 예약 성공 @ $time');
-          }
-        } else {
-          await _scheduleWithMode(
-            id: id,
-            time: time,
-            title: title,
-            body: body,
-            mode: AndroidScheduleMode.exactAllowWhileIdle,
-          );
-          scheduledToSystem = true;
-        }
-      } catch (e) {
-        _log('[$id] 1차 예약 실패: $e');
-        if (Platform.isAndroid) {
-          try {
-            await _scheduleWithMode(
-              id: id,
-              time: time,
-              title: title,
-              body: body,
-              mode: AndroidScheduleMode.inexactAllowWhileIdle,
-            );
-            scheduledToSystem = true;
-            _log('[$id] fallback inexactAllowWhileIdle 예약 성공 @ $time');
-          } catch (fallbackError) {
-            _log('[$id] fallback 예약도 실패: $fallbackError');
-            try {
-              await _scheduleWithMode(
-                id: id,
-                time: time,
-                title: title,
-                body: body,
-                mode: AndroidScheduleMode.inexactAllowWhileIdle,
-              );
-              scheduledToSystem = true;
-              _log('[$id] fallback 2차 재시도 예약 성공 @ $time');
-            } catch (retryError) {
-              _log('[$id] fallback 2차 재시도도 실패: $retryError');
-            }
-          }
-        }
-      }
-    }
-
-    // 2. 포그라운드(앱 켜놓고 있을 때) 및 윈도우용 타이머 등록
-    final delay = time.difference(DateTime.now());
-    if (delay.isNegative) return scheduledToSystem;
-
-    _activeTimers[id]?.cancel();
-    final timer = Timer(delay, () {
-      // 인앱 팝업 (스낵바) 띄우기
-      _showInAppPopup(title, body);
-
-      // 윈도우일 경우 윈도우 기본 알림(Toast) 도 같이 띄우기
-      if (Platform.isWindows) {
-        try {
-          LocalNotification notification = LocalNotification(
-            title: title,
-            body: body,
-          );
-          notification.show();
-        } catch (_) {}
+      if (call.method == 'resumed') {
+        await reconcile();
       }
     });
-    _activeTimers[id] = timer;
-    return scheduledToSystem;
+    if (Platform.isAndroid) {
+      final pending = await channel.invokeMapMethod<String, dynamic>(
+        'takeEditRequest',
+      );
+      if (pending != null) editRequestNotifier.value = pending;
+    }
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _pump());
+    await refreshDiagnostics();
   }
 
-  static Future<void> _scheduleWithMode({
-    required int id,
-    required DateTime time,
-    required String title,
-    required String body,
-    required AndroidScheduleMode mode,
-  }) async {
-    await _localNotificationsPlugin.zonedSchedule(
-      id,
-      title,
-      body,
-      tz.TZDateTime.from(time, tz.local),
-      NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          _channelName,
-          channelDescription: _channelDescription,
-          importance: Importance.max,
-          priority: Priority.high,
-          icon: '@mipmap/launcher_icon',
-          playSound: true,
-          enableVibration: true,
-          styleInformation: BigTextStyleInformation(body),
-        ),
-      ),
-      androidScheduleMode: mode,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
+  static Future<void> requestPermissionsOnAppStart() async {
+    if (!Platform.isAndroid) return;
+    final android = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await android?.requestNotificationsPermission();
+    await android?.requestExactAlarmsPermission();
+    await refreshDiagnostics();
+  }
+
+  static Future<void> requestOverlayPermission() async {
+    if (Platform.isAndroid) {
+      await channel.invokeMethod('requestOverlayPermission');
+    }
+  }
+
+  static Future<Map<String, dynamic>> permissionStatus() async =>
+      Platform.isAndroid
+      ? Map<String, dynamic>.from(await channel.invokeMethod('status') as Map)
+      : {'desktop': true};
+
+  static Future<void> reconcile() async {
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      await onReconcile?.call();
+      await _pump();
+    } catch (e) {
+      _log('복귀 동기화 대기: $e');
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  static Future<void> scheduleAlarms(List<DayPlan> plans) {
+    final generation = ++_generation;
+    final events = buildScheduleEvents(plans);
+    final operation = _queue
+        .catchError((Object e) {
+          _log('$e');
+        })
+        .then((_) async {
+          if (generation != _generation) return;
+          _events = events;
+          final now = DateTime.now();
+          final future = events
+              .where((e) => e.time.isAfter(now) && !_disabled.contains(e.id))
+              .take(400)
+              .toList();
+          _requested = future.length;
+          _success = future.length;
+          if (Platform.isAndroid) {
+            final result = await channel
+                .invokeMapMethod<String, dynamic>('replaceAlarms', {
+                  'events': jsonEncode(
+                    events
+                        .where((e) => e.time.isAfter(now))
+                        .map((e) => e.toJson())
+                        .toList(),
+                  ),
+                  'revision': currentRevision,
+                  'disabled': _disabled.toList(),
+                });
+            _success = (result?['scheduled'] as num?)?.toInt() ?? 0;
+          }
+          await _pump();
+          await refreshDiagnostics();
+        });
+    _queue = operation;
+    return operation;
+  }
+
+  static Future<void> _pump() async {
+    if (_pumping || _events.isEmpty) return;
+    _pumping = true;
+    try {
+      final now = DateTime.now();
+      final after = _checkpoint ?? now;
+      if (now.difference(after).inMinutes > 2 && !_refreshing) {
+        // Reconciliation queues scheduleAlarms itself. Awaiting it from a
+        // schedule queue operation creates a Future dependency cycle.
+        // Start it outside that operation's awaited chain instead.
+        unawaited(reconcile());
+      }
+      // A large wall-clock jump is handled as one overdue batch.
+      final due = selectDueEvents(
+        _events.where((e) => !_disabled.contains(e.id)).toList(),
+        after,
+        now,
+      );
+      _checkpoint = now;
+      if (due.isNotEmpty || now.difference(after).inSeconds >= 30) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt(
+          'tta_delivery_checkpoint',
+          now.millisecondsSinceEpoch,
+        );
+      }
+      for (final event in due) {
+        // Native AlarmManager owns Android presentation, including foreground.
+        if (Platform.isAndroid) continue;
+        _showInAppPopup(event);
+        if (Platform.isWindows) {
+          final notification = LocalNotification(
+            identifier: event.isDigest ? 'tta-digest' : 'tta-current',
+            title: event.title,
+            body: event.body,
+          );
+          notification.onClick = () =>
+              editRequestNotifier.value = event.toJson();
+          await notification.show();
+        }
+      }
+    } finally {
+      _pumping = false;
+    }
+  }
+
+  static bool isEnabled(int id) => !_disabled.contains(id);
+  static Future<void> setAlarmEnabled(int id, bool enabled) async {
+    if (enabled) {
+      _disabled.remove(id);
+    } else {
+      _disabled.add(id);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'tta_disabled_events',
+      _disabled.map((id) => '$id').toList(),
+    );
+    if (Platform.isAndroid) {
+      await channel.invokeMethod('setEnabled', {'id': id, 'enabled': enabled});
+    }
+    await refreshDiagnostics();
+  }
+
+  static Future<void> cancelAlarmById(int id) => setAlarmEnabled(id, false);
+
+  static Future<void> refreshDiagnostics() async {
+    if (Platform.isAndroid) {
+      final status = await permissionStatus();
+      _notifications = status['notifications'] as bool?;
+      _exact = status['exact'] as bool?;
+    }
+    diagnosticsNotifier.value = NotificationRuntimeReport(
+      updatedAt: DateTime.now(),
+      androidNotificationPermission: _notifications,
+      androidExactAlarmAllowed: _exact,
+      requestedCount: _requested,
+      successCount: _success,
+      failedCount: _requested - _success,
+      pendingCount: _events
+          .where((e) => e.time.isAfter(DateTime.now()) && isEnabled(e.id))
+          .length,
+      logs: List.unmodifiable(_logs),
     );
   }
 
-  /// 노트북 등에서 앱을 열어두고 있을 때 즉시 알려주는 시각적 팝업
-  static void _showInAppPopup(String title, String body) {
-    if (globalMessengerKey.currentState == null) return;
-
-    globalMessengerKey.currentState!.showSnackBar(
+  static void _showInAppPopup(ScheduleEvent event) {
+    final messenger = globalMessengerKey.currentState;
+    if (messenger == null) return;
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
       SnackBar(
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-            const SizedBox(height: 4),
-            Text(body, style: const TextStyle(color: Colors.white)),
-          ],
-        ),
-        backgroundColor: const Color(0xFFFF6B81), // AppColors.primaryPink
-        behavior: SnackBarBehavior.floating,
+        content: Text('${event.title}\n${event.body}'),
         duration: const Duration(seconds: 5),
-        margin: const EdgeInsets.only(bottom: 20, left: 20, right: 20),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        persist: false,
+        showCloseIcon: true,
+        behavior: SnackBarBehavior.floating,
         action: SnackBarAction(
-          label: '확인',
-          textColor: Colors.white,
-          onPressed: () {},
+          label: '계획 수정',
+          onPressed: () => editRequestNotifier.value = event.toJson(),
         ),
       ),
     );
+  }
+
+  static void dispose() {
+    _ticker?.cancel();
   }
 }

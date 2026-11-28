@@ -5,22 +5,22 @@ class AppTheme {
   static ThemeData get theme {
     return ThemeData(
       useMaterial3: true,
-      fontFamily: 'NotoSansKR', // 추후 pubspec에 추가
+      // Use the platform Korean font until a licensed font asset is bundled.
       colorScheme: ColorScheme.fromSeed(
-        seedColor: AppColors.primaryPink,
-        surface: AppColors.backgroundPink,
-        primary: AppColors.primaryPink,
-        secondary: AppColors.lightPink,
+        seedColor: AppColors.accent,
+        surface: AppColors.background,
+        primary: AppColors.accent,
+        secondary: AppColors.accentSoft,
       ),
-      scaffoldBackgroundColor: AppColors.backgroundPink,
+      scaffoldBackgroundColor: AppColors.background,
 
       // 앱바 스타일
       appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.sidebarPink,
-        foregroundColor: AppColors.deepRose,
+        backgroundColor: AppColors.panel,
+        foregroundColor: AppColors.ink,
         elevation: 0,
         titleTextStyle: TextStyle(
-          color: AppColors.deepRose,
+          color: AppColors.ink,
           fontSize: 18,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.3,
@@ -41,7 +41,7 @@ class AppTheme {
           height: 1.7,
         ),
         titleLarge: TextStyle(
-          color: AppColors.dateTextColor,
+          color: AppColors.dateInk,
           fontSize: 17,
           fontWeight: FontWeight.w700,
         ),
@@ -50,7 +50,7 @@ class AppTheme {
       // 기본 버튼 스타일 (둥글고 핑크)
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primaryPink,
+          backgroundColor: AppColors.accent,
           foregroundColor: AppColors.textOnPrimary,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
@@ -62,8 +62,8 @@ class AppTheme {
 
       // 하단 탭바 스타일
       bottomNavigationBarTheme: const BottomNavigationBarThemeData(
-        backgroundColor: AppColors.sidebarPink,
-        selectedItemColor: AppColors.primaryPink,
+        backgroundColor: AppColors.panel,
+        selectedItemColor: AppColors.accent,
         unselectedItemColor: AppColors.textGray,
         showUnselectedLabels: true,
         type: BottomNavigationBarType.fixed,

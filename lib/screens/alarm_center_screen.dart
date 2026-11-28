@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 import '../engine/firestore_service.dart';
 import '../engine/schedule_parser.dart';
+import '../engine/schedule_events.dart';
 import '../engine/notification_service.dart';
 
 /// 알람 센터 화면
@@ -34,9 +35,9 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.backgroundPink,
+      backgroundColor: AppColors.background,
       appBar: AppBar(
-        backgroundColor: AppColors.sidebarPink,
+        backgroundColor: AppColors.panel,
         elevation: 0,
         title: Row(
           children: const [
@@ -45,7 +46,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
             Text(
               '알림 센터',
               style: TextStyle(
-                color: AppColors.deepRose,
+                color: AppColors.ink,
                 fontWeight: FontWeight.w800,
                 fontSize: 18,
                 letterSpacing: 0.5,
@@ -54,17 +55,23 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
           ],
         ),
       ),
-      body: StreamBuilder<String?>(
-        stream: FirestoreService.watchTodayText(),
+      body: StreamBuilder<Map<String, dynamic>?>(
+        stream: FirestoreService.watchActiveData(),
+        initialData: FirestoreService.latestActiveData,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(color: AppColors.primaryPink),
-            );
+          final data = snapshot.data;
+          if (data == null) return _buildEmptyState(context);
+
+          final mainText = data['text'] as String? ?? '';
+          final archives = FirestoreService.safeParseArchives(data['archives']);
+
+          // 1. 알람 렌더링용 텍스트 합치기모두 합쳐서 알림 생성
+          final combinedTextBuffer = StringBuffer(mainText);
+          for (final archive in archives) {
+            combinedTextBuffer.writeln('\n\n${archive['content']}');
           }
 
-          final text = snapshot.data ?? '';
-          final dayPlans = ScheduleParser.parse(text);
+          final dayPlans = ScheduleParser.parse(combinedTextBuffer.toString());
           final alarms = _buildAlarmItems(dayPlans);
           _syncEnabledState(alarms);
 
@@ -77,7 +84,10 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
               _buildInfoCard(),
               Expanded(
                 child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 8,
+                    horizontal: 16,
+                  ),
                   itemCount: alarms.length,
                   itemBuilder: (context, index) {
                     final alarm = alarms[index];
@@ -105,7 +115,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
                   '🔔',
                   style: TextStyle(
                     fontSize: 60,
-                    color: AppColors.primaryPink.withOpacity(0.25),
+                    color: AppColors.accent.withValues(alpha: 0.25),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -132,8 +142,8 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            AppColors.lightPink.withOpacity(0.3),
-            AppColors.primaryPink.withOpacity(0.15),
+            AppColors.accentSoft.withValues(alpha: 0.3),
+            AppColors.accent.withValues(alpha: 0.15),
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -143,7 +153,11 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
       ),
       child: Row(
         children: [
-          const Text('💕', style: TextStyle(fontSize: 28)),
+          const Icon(
+            Icons.notifications_active_outlined,
+            size: 28,
+            color: AppColors.accent,
+          ),
           const SizedBox(width: 14),
           const Expanded(
             child: Column(
@@ -152,7 +166,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
                 Text(
                   '오늘의 예약 알림',
                   style: TextStyle(
-                    color: AppColors.deepRose,
+                    color: AppColors.ink,
                     fontWeight: FontWeight.w700,
                     fontSize: 15,
                   ),
@@ -175,99 +189,26 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
   }
 
   List<_AlarmItem> _buildAlarmItems(List<DayPlan> dayPlans) {
-    final alarms = <_AlarmItem>[];
     final now = DateTime.now();
-    final activePlan = ScheduleParser.pickActivePlan(dayPlans, now: now);
-    if (activePlan == null) return alarms;
-
-    final baseDate = ScheduleParser.resolvePlanDate(activePlan.dateLabel, now);
-    int notificationId = 0;
-
-    DateTime? firstStart;
-    for (final block in activePlan.blocks) {
-      if (block.startTime == null) continue;
-      final candidate = DateTime(
-        baseDate.year,
-        baseDate.month,
-        baseDate.day,
-        block.startTime!.hour,
-        block.startTime!.minute,
-      );
-      if (firstStart == null || candidate.isBefore(firstStart)) {
-        firstStart = candidate;
-      }
-    }
-
-    final digestTime = firstStart?.subtract(const Duration(minutes: 30));
-    if (digestTime != null && digestTime.isAfter(now)) {
-      alarms.add(_AlarmItem(
-        id: notificationId,
-        time:
-            '${digestTime.hour.toString().padLeft(2, '0')}:${digestTime.minute.toString().padLeft(2, '0')}',
-        label: '💕 데일리 다이제스트 - 오늘 하루 브리핑',
-        isDigest: true,
-      ));
-      notificationId++;
-    }
-
-    for (final block in activePlan.blocks) {
-      if (block.startTime != null) {
-        final start = DateTime(
-          baseDate.year,
-          baseDate.month,
-          baseDate.day,
-          block.startTime!.hour,
-          block.startTime!.minute,
-        );
-        if (start.isAfter(now)) {
-          alarms.add(_AlarmItem(
-            id: notificationId,
-            time: block.startTime.toString(),
-            label: block.rawText.split('\n').first.trim(),
-            isDigest: false,
-          ));
-          notificationId++;
-        }
-      }
-
-      if (block.endTime != null) {
-        DateTime? end;
-        if (block.isOvernight) {
-          end = ScheduleParser.getOvernightEndTime(block, baseDate);
-        } else {
-          end = DateTime(
-            baseDate.year,
-            baseDate.month,
-            baseDate.day,
-            block.endTime!.hour,
-            block.endTime!.minute,
-          );
-        }
-
-        if (end != null && end.isAfter(now)) {
-          final timeStr = block.isOvernight
-              ? '익일 ${block.endTime.toString().replaceFirst('25:', '01:').replaceFirst('24:', '00:')}'
-              : block.endTime.toString();
-
-          alarms.add(_AlarmItem(
-            id: notificationId,
-            time: timeStr,
-            label: '${block.rawText.split('\n').first.trim()} 종료',
-            isDigest: false,
-          ));
-          notificationId++;
-        }
-      }
-    }
-
-    return alarms;
+    return buildScheduleEvents(dayPlans)
+        .where((e) => e.time.isAfter(now))
+        .map(
+          (e) => _AlarmItem(
+            id: e.id,
+            time:
+                '${e.time.month}/${e.time.day} ${e.time.hour.toString().padLeft(2, '0')}:${e.time.minute.toString().padLeft(2, '0')}',
+            label: e.body,
+            isDigest: e.isDigest,
+          ),
+        )
+        .toList();
   }
 
   void _syncEnabledState(List<_AlarmItem> alarms) {
     final validIds = alarms.map((e) => e.id).toSet();
     _alarmEnabled.removeWhere((id, _) => !validIds.contains(id));
     for (final alarm in alarms) {
-      _alarmEnabled.putIfAbsent(alarm.id, () => true);
+      _alarmEnabled[alarm.id] = NotificationService.isEnabled(alarm.id);
     }
   }
 
@@ -278,11 +219,11 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
       margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
         color: isDigest
-            ? AppColors.primaryPink.withOpacity(0.08)
+            ? AppColors.accent.withValues(alpha: 0.08)
             : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDigest ? AppColors.lightPink : AppColors.divider,
+          color: isDigest ? AppColors.accentSoft : AppColors.divider,
           width: isDigest ? 1.5 : 1,
         ),
       ),
@@ -293,13 +234,13 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
           height: 48,
           decoration: BoxDecoration(
             color: isDigest
-                ? AppColors.primaryPink.withOpacity(0.15)
-                : AppColors.sidebarPink,
+                ? AppColors.accent.withValues(alpha: 0.15)
+                : AppColors.panel,
             shape: BoxShape.circle,
           ),
           child: Center(
             child: Text(
-              isDigest ? '💕' : '🔔',
+              isDigest ? '▤' : '◷',
               style: const TextStyle(fontSize: 20),
             ),
           ),
@@ -307,7 +248,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
         title: Text(
           alarm.time,
           style: TextStyle(
-            color: isDigest ? AppColors.primaryPink : AppColors.dateTextColor,
+            color: isDigest ? AppColors.accent : AppColors.dateInk,
             fontWeight: FontWeight.w700,
             fontSize: 15,
           ),
@@ -333,7 +274,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text('알림을 껐어요: ${alarm.time}'),
-                  backgroundColor: AppColors.primaryPink,
+                  backgroundColor: AppColors.accent,
                   behavior: SnackBarBehavior.floating,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
@@ -343,17 +284,13 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
               return;
             }
 
-            await NotificationService.scheduleAlarms(dayPlans);
+            await NotificationService.setAlarmEnabled(alarm.id, true);
             if (!mounted) return;
-            setState(() {
-              for (final item in _buildAlarmItems(dayPlans)) {
-                _alarmEnabled[item.id] = true;
-              }
-            });
+            setState(() => _alarmEnabled[alarm.id] = true);
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: const Text('알림을 다시 켰어요.'),
-                backgroundColor: AppColors.primaryPink,
+                backgroundColor: AppColors.accent,
                 behavior: SnackBarBehavior.floating,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
@@ -361,7 +298,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
               ),
             );
           },
-          activeColor: AppColors.primaryPink,
+          activeThumbColor: AppColors.accent,
         ),
       ),
     );

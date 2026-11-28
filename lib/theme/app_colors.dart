@@ -1,28 +1,31 @@
 import 'package:flutter/material.dart';
 
 class AppColors {
-  // 배경 색상 (파스텔 핑크 계열)
-  static const Color backgroundPink = Color(0xFFFFF0F5); // 연한 라벤더블러쉬 배경
-  static const Color sidebarPink = Color(0xFFFFDDE8);    // 사이드바/탭바 파스텔 핑크
-  static const Color editorSurface = Color(0xFFFFFAFC);  // 에디터 흰색에 가까운 표면
-
-  // 포인트 색상 (핫핑크/코랄 계열)
-  static const Color primaryPink = Color(0xFFE91E8C);    // 핫핑크 (주요 버튼/포인트)
-  static const Color lightPink = Color(0xFFFF6EB4);      // 코랄 핑크 (보조 버튼)
-  static const Color deepRose = Color(0xFFC2185B);       // 딥로즈 (텍스트 포인트)
-
-  // 날짜 굵게 처리 색상
-  static const Color dateTextColor = Color(0xFFAD1457);  // 로즈 다크 (날짜 제목 색상)
-
-  // 메모 하이라이트 (노란색 박스)
-  static const Color memoHighlight = Color(0xFFFFFDE7);  // 연한 노란색 배경
-  static const Color memoHighlightBorder = Color(0xFFFFF176); // 노란 테두리
-
-  // 텍스트
-  static const Color textDark = Color(0xFF3D1A2E);       // 에디터 기본 글씨 (다크 로즈)
-  static const Color textGray = Color(0xFF9E9E9E);       // 보조 텍스트 회색
-  static const Color textOnPrimary = Colors.white;       // 버튼 위 흰 글씨
-
-  // 선 / 구분선
-  static const Color divider = Color(0xFFFFB6C1);        // 연핑크 구분선
+  static const background = Color(0xFFF1F6FC),
+      panel = Color(0xFFE8F0FC),
+      editorSurface = Colors.white;
+  static const accent = Color(0xFF3267C8),
+      accentSoft = Color(0xFFBBD4FF),
+      ink = Color(0xFF253549),
+      dateInk = Color(0xFF245EAE);
+  static const memoHighlight = Color(0xFFFFF6D6),
+      memoHighlightBorder = Color(0xFFE7D594);
+  static const textDark = Color(0xFF253549),
+      textGray = Color(0xFF596D83),
+      textOnPrimary = Colors.white,
+      divider = Color(0xFFD5E1F0);
+  static const mint = Color(0xFFDFF2FF), paperEdge = Color(0xFFCCD9EC);
+  static BoxDecoration paper({bool mint = false}) => BoxDecoration(
+    color: mint ? const Color(0xFFF3FAFF) : editorSurface,
+    borderRadius: BorderRadius.circular(22),
+    border: Border.all(color: Colors.white, width: 2),
+    boxShadow: const [
+      BoxShadow(color: paperEdge, offset: Offset(0, 5)),
+      BoxShadow(
+        color: Color(0x15334C77),
+        offset: Offset(0, 10),
+        blurRadius: 20,
+      ),
+    ],
+  );
 }

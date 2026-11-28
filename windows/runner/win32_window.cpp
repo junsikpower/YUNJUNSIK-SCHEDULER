@@ -71,7 +71,7 @@ std::wstring GetExecutableDirectory() {
 HICON LoadIconFromFileOrResource(int width, int height, HINSTANCE instance) {
   const std::wstring exe_dir = GetExecutableDirectory();
   if (!exe_dir.empty()) {
-    const std::wstring icon_path = exe_dir + L"\\app_icon.ico";
+    const std::wstring icon_path = exe_dir + L"\\planner_calendar.ico";
     HICON file_icon = static_cast<HICON>(LoadImage(
         nullptr, icon_path.c_str(), IMAGE_ICON, width, height,
         LR_LOADFROMFILE | LR_DEFAULTCOLOR));

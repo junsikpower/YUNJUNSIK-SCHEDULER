@@ -1,17 +1,17 @@
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 
-/// 핑크 하트 둥근 버튼 위젯
+/// Tactile blue key with a solid lower edge.
 /// onPressed: 눌렀을 때 실행할 함수
 /// label: 버튼 안에 표시할 글자
 /// icon: 버튼 왼쪽에 들어갈 아이콘 (선택사항)
-class PinkHeartButton extends StatefulWidget {
+class PlannerButton extends StatefulWidget {
   final VoidCallback onPressed;
   final String label;
   final IconData? icon;
   final bool isSmall;
 
-  const PinkHeartButton({
+  const PlannerButton({
     super.key,
     required this.onPressed,
     required this.label,
@@ -20,10 +20,10 @@ class PinkHeartButton extends StatefulWidget {
   });
 
   @override
-  State<PinkHeartButton> createState() => _PinkHeartButtonState();
+  State<PlannerButton> createState() => _PlannerButtonState();
 }
 
-class _PinkHeartButtonState extends State<PinkHeartButton>
+class _PlannerButtonState extends State<PlannerButton>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _scaleAnim;
@@ -35,9 +35,10 @@ class _PinkHeartButtonState extends State<PinkHeartButton>
       vsync: this,
       duration: const Duration(milliseconds: 150),
     );
-    _scaleAnim = Tween<double>(begin: 1.0, end: 0.88).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
+    _scaleAnim = Tween<double>(
+      begin: 1.0,
+      end: 0.96,
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
   }
 
   @override
@@ -51,6 +52,7 @@ class _PinkHeartButtonState extends State<PinkHeartButton>
     _controller.reverse();
     widget.onPressed();
   }
+
   void _onTapCancel() => _controller.reverse();
 
   @override
@@ -68,14 +70,15 @@ class _PinkHeartButtonState extends State<PinkHeartButton>
           ),
           decoration: BoxDecoration(
             gradient: const LinearGradient(
-              colors: [AppColors.lightPink, AppColors.primaryPink],
+              colors: [Color(0xFF5B8BE2), AppColors.accent],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
-            borderRadius: BorderRadius.circular(28),
+            borderRadius: BorderRadius.circular(12),
             boxShadow: [
+              const BoxShadow(color: Color(0xFF244C96), offset: Offset(0, 4)),
               BoxShadow(
-                color: AppColors.primaryPink.withOpacity(0.35),
+                color: AppColors.accent.withValues(alpha: 0.35),
                 blurRadius: 10,
                 offset: const Offset(0, 4),
               ),

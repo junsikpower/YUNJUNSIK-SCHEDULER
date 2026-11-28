@@ -32,6 +32,10 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/functions/node_modules/
+/functions/.env*
+/firebase-debug.log
+/dist/
 
 # Symbolication related
 app.*.symbols
@@ -43,3 +47,49 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+# Private recovery snapshots and runtime diagnostics.
+rollback/crash-recovery/
+
+# Local scheduler data, backups, and work logs.
+/lib/데이터.md
+/rollback/
+/보고서/
+/test/failures/
+*.sqlite
+*.sqlite3
+*.db
+*.bak
+
+# Firebase instance configuration, credentials, and signing material.
+/lib/firebase_options.dart
+/firebase.json
+**/google-services.json
+**/GoogleService-Info.plist
+**/firebase_app_id_file.json
+.firebaserc
+.firebase/
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.pem
+*.mobileprovision
+**/*service-account*.json
+**/*firebase-adminsdk*.json
+
+# Regenerated platform tooling and caches.
+**/node_modules/
+/android/build/
+/android/gradle.properties.local
+/android/local.properties
+/android/key.properties
+/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+/ios/Runner/GeneratedPluginRegistrant.*
+/windows/runner/RCa09548
+
+# Machine-specific operations and recovery notes.
+/docs/변경사항과복구.md
+/docs/무료요금제운영.md
+/tools/register-resume-task.ps1
+/tools/resume-current-thread.ps1

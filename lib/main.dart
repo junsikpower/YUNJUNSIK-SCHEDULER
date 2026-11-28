@@ -12,14 +12,56 @@ import 'screens/home_screen.dart';
 import 'screens/memo_board_screen.dart';
 import 'screens/alarm_center_screen.dart';
 import 'engine/notification_service.dart';
+import 'engine/firestore_service.dart';
+import 'engine/schedule_parser.dart';
+import 'widgets/planner_brand.dart';
+import 'widgets/mobile_workspace.dart';
+import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
+
+@pragma('vm:entry-point')
+Future<void> onBackgroundSyncAlarm() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  if (Firebase.apps.isEmpty) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  }
+
+  await NotificationService.initializeForBackground();
+
+  final draftData = await FirestoreService.loadLatestSaved();
+  if (draftData != null && draftData['text'] != null) {
+    final text = draftData['text'] as String;
+    final archives = FirestoreService.safeParseArchives(draftData['archives']);
+
+    final combinedBuffer = StringBuffer(text);
+    for (final archive in archives) {
+      combinedBuffer.writeln('\n\n${archive['content']}');
+    }
+
+    final combinedText = combinedBuffer.toString();
+    if (combinedText.trim().isNotEmpty) {
+      final dayPlans = ScheduleParser.parse(combinedText);
+      await NotificationService.scheduleAlarms(dayPlans);
+    }
+  }
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Firebase 초기화 (앱 시작 시 한 번만 실행)
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  if (Firebase.apps.isEmpty) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  }
+
+  // 안드로이드 알람 매니저 초기화
+  if (Platform.isAndroid) {
+    await AndroidAlarmManager.initialize();
+  }
 
   // 알림 서비스 초기화 (타임존 설정 등)
   await NotificationService.initialize();
@@ -52,7 +94,7 @@ class TtaSchedulerApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       scaffoldMessengerKey: globalMessengerKey, // 알람 인앱 팝업용
-      title: '윤준식 스케줄러 💕',
+      title: '윤준식 스케줄러 ',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme,
       home: const MainShell(),
@@ -68,12 +110,15 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> with WindowListener, TrayListener {
+class _MainShellState extends State<MainShell>
+    with WindowListener, TrayListener, WidgetsBindingObserver {
   int _currentIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    editRequestNotifier.addListener(_showEditor);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       NotificationService.requestPermissionsOnAppStart();
     });
@@ -84,13 +129,24 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
     }
   }
 
+  void _showEditor() {
+    if (mounted && editRequestNotifier.value != null) {
+      setState(() => _currentIndex = 0);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) NotificationService.reconcile();
+  }
+
   Future<void> _initSystemTray() async {
     // 윈도우용 트레이 아이콘 설정 (절대 경로 방식으로 정밀화)
     String iconPath = '';
     if (Platform.isWindows) {
       // 1. 실행파일의 절대 위치를 파악하여 그 옆의 아이콘을 가리킴
       final exeDir = p.dirname(Platform.resolvedExecutable);
-      iconPath = p.join(exeDir, 'app_icon.ico');
+      iconPath = p.join(exeDir, 'planner_calendar.ico');
     }
 
     try {
@@ -103,7 +159,7 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
     } catch (_) {
       // 최후의 보루 (비둘기라도 뜨게 함)
     }
-    
+
     // 트레이 마우스 호버 시 뜰 이름 설정
     await trayManager.setToolTip('윤준식 스케줄러');
 
@@ -151,6 +207,8 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    editRequestNotifier.removeListener(_showEditor);
     if (Platform.isWindows) {
       windowManager.removeListener(this);
       trayManager.removeListener(this);
@@ -174,13 +232,15 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
   /// 데스크톱: 왼쪽 고정 사이드바
   Widget _buildDesktopLayout() {
     return Scaffold(
-      backgroundColor: AppColors.backgroundPink,
+      backgroundColor: AppColors.background,
       body: Row(
         children: [
           // 왼쪽 사이드바
           _buildSidebar(),
           // 오른쪽 화면 content
-          Expanded(child: _screens[_currentIndex]),
+          Expanded(
+            child: IndexedStack(index: _currentIndex, children: _screens),
+          ),
         ],
       ),
     );
@@ -188,15 +248,13 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
 
   Widget _buildSidebar() {
     return Container(
-      width: 220,
+      width: 232,
       decoration: BoxDecoration(
-        color: AppColors.sidebarPink,
-        border: Border(
-          right: BorderSide(color: AppColors.divider, width: 1),
-        ),
+        color: AppColors.panel,
+        border: Border(right: BorderSide(color: AppColors.divider, width: 1)),
         boxShadow: [
           BoxShadow(
-            color: AppColors.primaryPink.withOpacity(0.08),
+            color: AppColors.accent.withValues(alpha: 0.08),
             blurRadius: 12,
             offset: const Offset(2, 0),
           ),
@@ -205,13 +263,13 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
       child: Column(
         children: [
           // 사이드바 로고 영역
-          const SizedBox(height: 40),
-          const Text('💕', style: TextStyle(fontSize: 40)),
+          const SizedBox(height: 28),
+          const PlannerBrand(size: 88),
           const SizedBox(height: 6),
           const Text(
             '윤준식 스케줄러',
             style: TextStyle(
-              color: AppColors.deepRose,
+              color: AppColors.ink,
               fontWeight: FontWeight.w800,
               fontSize: 16,
               letterSpacing: 0.5,
@@ -219,9 +277,9 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
           ),
           const SizedBox(height: 4),
           Text(
-            '쓰던 습관 그대로 ✨',
+            '오늘의 시간을 차곡차곡',
             style: TextStyle(
-              color: AppColors.textGray.withOpacity(0.8),
+              color: AppColors.textGray.withValues(alpha: 0.8),
               fontSize: 11,
             ),
           ),
@@ -237,9 +295,9 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
           Padding(
             padding: const EdgeInsets.all(20),
             child: Text(
-              'ver 0.1.0 💕',
+              '작은 계획, 차곡차곡 · 1.2',
               style: TextStyle(
-                color: AppColors.textGray.withOpacity(0.5),
+                color: AppColors.textGray.withValues(alpha: 0.5),
                 fontSize: 11,
               ),
             ),
@@ -258,28 +316,35 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.primaryPink.withOpacity(0.15)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
+          color: isSelected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: isSelected
+              ? const [
+                  BoxShadow(color: AppColors.paperEdge, offset: Offset(0, 3)),
+                  BoxShadow(
+                    color: Color(0x12365080),
+                    offset: Offset(0, 6),
+                    blurRadius: 10,
+                  ),
+                ]
+              : null,
           border: isSelected
-              ? Border.all(color: AppColors.primaryPink.withOpacity(0.3))
+              ? Border.all(color: AppColors.accent.withValues(alpha: 0.3))
               : null,
         ),
         child: Row(
           children: [
             Icon(
               icon,
-              color: isSelected ? AppColors.primaryPink : AppColors.textGray,
+              color: isSelected ? AppColors.accent : AppColors.textGray,
               size: 20,
             ),
             const SizedBox(width: 10),
             Text(
               label,
               style: TextStyle(
-                color: isSelected ? AppColors.deepRose : AppColors.textGray,
-                fontWeight:
-                    isSelected ? FontWeight.w700 : FontWeight.w400,
+                color: isSelected ? AppColors.ink : AppColors.textGray,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w400,
                 fontSize: 14,
               ),
             ),
@@ -289,7 +354,7 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
                 width: 6,
                 height: 6,
                 decoration: const BoxDecoration(
-                  color: AppColors.primaryPink,
+                  color: AppColors.accent,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -302,8 +367,8 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
 
   /// 모바일: 하단 탭바
   Widget _buildMobileLayout() {
-    return Scaffold(
-      body: _screens[_currentIndex],
+    return MobileWorkspace(
+      body: IndexedStack(index: _currentIndex, children: _screens),
       bottomNavigationBar: _buildBottomTabBar(),
     );
   }
@@ -311,11 +376,11 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
   Widget _buildBottomTabBar() {
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.sidebarPink,
+        color: AppColors.panel,
         border: Border(top: BorderSide(color: AppColors.divider)),
         boxShadow: [
           BoxShadow(
-            color: AppColors.primaryPink.withOpacity(0.1),
+            color: AppColors.accent.withValues(alpha: 0.1),
             blurRadius: 12,
             offset: const Offset(0, -4),
           ),
@@ -345,9 +410,7 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
         decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.primaryPink.withOpacity(0.12)
-              : Colors.transparent,
+          color: isSelected ? Colors.white : Colors.transparent,
           borderRadius: BorderRadius.circular(16),
         ),
         child: Column(
@@ -355,16 +418,15 @@ class _MainShellState extends State<MainShell> with WindowListener, TrayListener
           children: [
             Icon(
               icon,
-              color: isSelected ? AppColors.primaryPink : AppColors.textGray,
+              color: isSelected ? AppColors.accent : AppColors.textGray,
               size: 24,
             ),
             const SizedBox(height: 3),
             Text(
               label,
               style: TextStyle(
-                color: isSelected ? AppColors.primaryPink : AppColors.textGray,
-                fontWeight:
-                    isSelected ? FontWeight.w700 : FontWeight.w400,
+                color: isSelected ? AppColors.accent : AppColors.textGray,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w400,
                 fontSize: 11,
               ),
             ),
