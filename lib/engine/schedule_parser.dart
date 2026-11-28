@@ -78,7 +78,7 @@ class ScheduleParser {
   }
 
   // ─── 메인 파싱 함수: 전체 텍스트 → 날짜별 계획 목록 ─────────────
-  static List<DayPlan> parse(String fullText) {
+  static List<DayPlan> parse(String fullText, {DateTime? referenceDate}) {
     if (fullText.trim().isEmpty) return [];
 
     final List<DayPlan> result = [];
@@ -89,7 +89,7 @@ class ScheduleParser {
 
     List<ScheduleBlock> currentBlocks = [];
     List<String> currentMemos = [];
-    DateTime lastResolvedDate = DateTime.now(); // 첫 날짜의 기준은 오늘로 설정
+    DateTime lastResolvedDate = referenceDate ?? DateTime.now();
 
     void saveCurrentDay() {
       if (currentBlocks.isNotEmpty || currentMemos.isNotEmpty) {

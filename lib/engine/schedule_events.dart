@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'schedule_parser.dart';
 
+const scheduleStartTitle = '지금 할 계획';
+
 class ScheduleEvent {
   final int id;
   final DateTime time;
@@ -9,6 +11,8 @@ class ScheduleEvent {
   final String dateLabel;
   final String sourceText;
   final bool isDigest;
+  final DateTime? planStart;
+  final DateTime? checkAt;
   const ScheduleEvent({
     required this.id,
     required this.time,
@@ -17,7 +21,12 @@ class ScheduleEvent {
     required this.dateLabel,
     required this.sourceText,
     this.isDigest = false,
+    this.planStart,
+    this.checkAt,
   });
+
+  bool isChecklistItemOn(DateTime day) =>
+      title == scheduleStartTitle && sameScheduleDay(time, day);
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -27,8 +36,26 @@ class ScheduleEvent {
     'dateLabel': dateLabel,
     'sourceText': sourceText,
     'isDigest': isDigest,
+    if (planStart != null) 'planStart': planStart!.millisecondsSinceEpoch,
+    if (checkAt != null) 'checkAt': checkAt!.millisecondsSinceEpoch,
   };
 }
+
+bool sameScheduleDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
+
+List<ScheduleEvent> completedTimeChecklist(
+  List<ScheduleEvent> events,
+  DateTime now, {
+  ScheduleEvent? before,
+}) => [
+  for (final event in events)
+    if (event.isChecklistItemOn(now) &&
+        !(event.checkAt ?? event.time).isAfter(now) &&
+        (before == null ||
+            event.time.isBefore(before.planStart ?? before.time)))
+      event,
+];
 
 // IDs depend on event identity, never on which events have already elapsed.
 int stableScheduleId(String value) {
@@ -43,13 +70,30 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
   final events = <ScheduleEvent>[];
   final seen = <String>{};
   final ids = <int>{};
+  DateTime clock(DayPlan plan, ParsedTime t) {
+    final date = plan.parsedDate;
+    return DateTime(date.year, date.month, date.day, t.hour, t.minute);
+  }
+
+  final times = {
+    for (final plan in plans)
+      for (final block in plan.blocks)
+        if (block.startTime != null) clock(plan, block.startTime!),
+  }.toList()..sort();
+  final followingStarts = <DateTime, DateTime>{
+    for (var i = 0; i + 1 < times.length; i++)
+      if (sameScheduleDay(times[i], times[i + 1])) times[i]: times[i + 1],
+  };
+
   void add(
     DateTime time,
     String kind,
     DayPlan plan,
     String body,
-    String source,
-  ) {
+    String source, {
+    DateTime? planStart,
+    DateTime? checkAt,
+  }) {
     final key = '${time.millisecondsSinceEpoch}|$kind|$body';
     if (!seen.add(key)) return;
     var id = stableScheduleId(key);
@@ -64,23 +108,22 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
             ? '오늘 하루 브리핑'
             : kind == 'end'
             ? '계획 종료'
-            : '지금 할 계획',
+            : scheduleStartTitle,
         body: body,
         sourceText: source,
         dateLabel: plan.dateLabel,
         isDigest: kind == 'digest',
+        planStart: planStart,
+        checkAt: checkAt,
       ),
     );
   }
 
   for (final plan in plans) {
-    final date = plan.parsedDate;
-    DateTime clock(ParsedTime t) =>
-        DateTime(date.year, date.month, date.day, t.hour, t.minute);
     final starts =
         plan.blocks
             .where((b) => b.startTime != null)
-            .map((b) => clock(b.startTime!))
+            .map((b) => clock(plan, b.startTime!))
             .toList()
           ..sort();
     if (starts.isNotEmpty) {
@@ -99,11 +142,27 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
     }
     for (final block in plan.blocks) {
       final label = block.rawText.split('\n').first.trim();
-      if (block.startTime != null) {
-        add(clock(block.startTime!), 'start', plan, label, block.rawText);
+      final start = block.startTime == null
+          ? null
+          : clock(plan, block.startTime!);
+      final end = block.endTime == null ? null : clock(plan, block.endTime!);
+      if (start != null) {
+        final next = followingStarts[start];
+        final due = next != null && (end == null || next.isBefore(end))
+            ? next
+            : end;
+        add(
+          start,
+          'start',
+          plan,
+          label,
+          block.rawText,
+          planStart: start,
+          checkAt: due ?? start,
+        );
       }
-      if (block.endTime != null) {
-        add(clock(block.endTime!), 'end', plan, '$label 시간 종료', block.rawText);
+      if (end != null) {
+        add(end, 'end', plan, '$label 시간 종료', block.rawText, planStart: start);
       }
     }
   }

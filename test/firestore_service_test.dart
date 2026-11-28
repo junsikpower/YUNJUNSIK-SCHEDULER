@@ -78,4 +78,35 @@ void main() {
       {'title': '옛 기록', 'content': '메모'},
     ]);
   });
+
+  test(
+    'weekly fallback waits, respects a draft, and writes only once',
+    () async {
+      const text = '2026년 11월 21일\n08시 운동\n\n2026년 11월 27일\n18시~19시 공부';
+      await FirestoreService.saveScheduleText(docId: '2026-11-27', text: text);
+      expect(
+        await FirestoreService.applyWeeklyFallback(
+          at: DateTime(2026, 11, 27, 18, 59),
+        ),
+        isFalse,
+      );
+      final deadline = DateTime(2026, 11, 27, 19);
+      await expectLater(
+        FirestoreService.applyWeeklyFallback(
+          at: deadline,
+          activeDraft: '$text\n\n2026년 11월 28일\n09시 가족 약속',
+        ),
+        throwsStateError,
+      );
+      await FirestoreService.saveEditorDraft('$text\n확인할 메모', [], 1);
+      expect(await FirestoreService.applyWeeklyFallback(at: deadline), isTrue);
+      expect(await FirestoreService.applyWeeklyFallback(at: deadline), isFalse);
+      final remote = (await FirestoreService.loadLatestSaved())!;
+      expect(remote['text'], contains('2026년 11월 28일 계획\n08시 운동'));
+      expect(remote['revision'], 2);
+      final draft = (await FirestoreService.loadLastDraft())!;
+      expect(draft['text'], '$text\n확인할 메모');
+      expect(draft['isDirty'], isTrue);
+    },
+  );
 }

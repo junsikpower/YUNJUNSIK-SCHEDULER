@@ -13,7 +13,6 @@ import 'screens/memo_board_screen.dart';
 import 'screens/alarm_center_screen.dart';
 import 'engine/notification_service.dart';
 import 'engine/firestore_service.dart';
-import 'engine/schedule_parser.dart';
 import 'widgets/planner_brand.dart';
 import 'widgets/mobile_workspace.dart';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
@@ -35,16 +34,25 @@ Future<void> onBackgroundSyncAlarm() async {
     final text = draftData['text'] as String;
     final archives = FirestoreService.safeParseArchives(draftData['archives']);
 
-    final combinedBuffer = StringBuffer(text);
-    for (final archive in archives) {
-      combinedBuffer.writeln('\n\n${archive['content']}');
-    }
+    NotificationService.currentRevision = draftData['revision'] as int? ?? 0;
+    await NotificationService.scheduleDocument(text, archives);
+  }
+}
 
-    final combinedText = combinedBuffer.toString();
-    if (combinedText.trim().isNotEmpty) {
-      final dayPlans = ScheduleParser.parse(combinedText);
-      await NotificationService.scheduleAlarms(dayPlans);
+@pragma('vm:entry-point')
+Future<void> runWeeklyFallback() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('tta/weekly_fallback');
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
     }
+    await FirestoreService.applyWeeklyFallback();
+    await channel.invokeMethod<void>('finished', true);
+  } catch (_) {
+    await channel.invokeMethod<void>('finished', false);
   }
 }
 
@@ -94,6 +102,7 @@ class TtaSchedulerApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       scaffoldMessengerKey: globalMessengerKey, // 알람 인앱 팝업용
+      navigatorKey: scheduleNavigatorKey,
       title: '윤준식 스케줄러 ',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme,
@@ -119,8 +128,10 @@ class _MainShellState extends State<MainShell>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     editRequestNotifier.addListener(_showEditor);
+    alarmCenterRequest.addListener(_showAlarmCenter);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       NotificationService.requestPermissionsOnAppStart();
+      NotificationService.openInitialAlarmCenter();
     });
 
     if (Platform.isWindows) {
@@ -133,6 +144,10 @@ class _MainShellState extends State<MainShell>
     if (mounted && editRequestNotifier.value != null) {
       setState(() => _currentIndex = 0);
     }
+  }
+
+  void _showAlarmCenter() {
+    if (mounted) setState(() => _currentIndex = 2);
   }
 
   @override
@@ -209,6 +224,7 @@ class _MainShellState extends State<MainShell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     editRequestNotifier.removeListener(_showEditor);
+    alarmCenterRequest.removeListener(_showAlarmCenter);
     if (Platform.isWindows) {
       windowManager.removeListener(this);
       trayManager.removeListener(this);

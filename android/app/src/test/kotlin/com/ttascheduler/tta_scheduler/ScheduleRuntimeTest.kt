@@ -14,6 +14,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28, 36], application = Application::class)
@@ -84,5 +86,39 @@ class ScheduleRuntimeTest {
         // Repeating an older pending broadcast cannot replace the latest card.
         ScheduleRuntime.fire(app, 1)
         assertEquals(2, prefs.getInt("shownGeneralId", -1))
+    }
+
+    @Test fun previousPlanControlsOnlySelectedAppsAndResetsOnTheNextDay() {
+        now = LocalDateTime.of(2026, 11, 29, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val selected = "com.example.selected"
+        app.getSharedPreferences("tta_focus", Context.MODE_PRIVATE).edit().putStringSet("apps", setOf(selected)).commit()
+        val raw = JSONArray().put(JSONObject().put("id", 1).put("time", now - 120_000L)
+            .put("title", "지금 할 계획").put("body", "지난 계획").put("checkAt", now))
+            .put(JSONObject().put("id", 2).put("time", now)
+                .put("title", "지금 할 계획").put("body", "현재 계획").put("checkAt", now + 60_000L))
+        ScheduleRuntime.replace(app, raw.toString(), 1)
+        assertEquals(listOf(1), FocusRuntime.checklist(app, now).map { it["id"] })
+        assertTrue(FocusRuntime.mustBlock(app, selected))
+        assertFalse(FocusRuntime.mustBlock(app, "com.example.allowed"))
+        FocusRuntime.setCompleted(app, 1, true)
+        assertFalse(FocusRuntime.mustBlock(app, selected))
+        now += 60_000L
+        assertTrue(FocusRuntime.mustBlock(app, selected))
+        FocusRuntime.setCompleted(app, 2, true)
+        assertFalse(FocusRuntime.mustBlock(app, selected))
+        now += 24 * 60 * 60 * 1000L
+        assertTrue(FocusRuntime.checklist(app).isEmpty())
+        assertFalse(FocusRuntime.mustBlock(app, selected))
+    }
+
+    @Test fun fallbackReservationIsRemovedWhenTheNextPlanIsSaved() {
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        val deadline = System.currentTimeMillis() + 60_000L
+        ScheduleRuntime.replace(app, "[]", 1, deadline)
+        assertEquals(1, alarms.scheduledAlarms.size)
+        ScheduleRuntime.replace(app, "[]", 2, 0)
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        ScheduleRuntime.replace(app, "[]", 1, deadline)
+        assertTrue(alarms.scheduledAlarms.isEmpty())
     }
 }

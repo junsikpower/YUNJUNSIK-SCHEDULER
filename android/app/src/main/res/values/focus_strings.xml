@@ -1,0 +1,4 @@
+<resources>
+    <string name="focus_service_title">스케줄러 앱 차단</string>
+    <string name="focus_service_description">선택한 앱을 열었을 때 오늘의 지난 계획이 미완료 상태이면 홈으로 돌아갑니다. 화면 내용은 읽지 않습니다.</string>
+</resources>

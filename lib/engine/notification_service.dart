@@ -6,11 +6,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:local_notifier/local_notifier.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
 import 'schedule_parser.dart';
 import 'schedule_events.dart';
+import 'plan_completion.dart';
+import 'weekly_fallback.dart';
+import '../widgets/plan_checklist.dart';
 
 final globalMessengerKey = GlobalKey<ScaffoldMessengerState>();
+final scheduleNavigatorKey = GlobalKey<NavigatorState>();
 final editRequestNotifier = ValueNotifier<Map<String, dynamic>?>(null);
+final alarmCenterRequest = ValueNotifier(0);
 
 class NotificationRuntimeReport {
   final DateTime updatedAt;
@@ -49,6 +55,10 @@ class NotificationService {
   static int _generation = 0;
   static int currentRevision = 0;
   static Future<void> Function()? onReconcile;
+  static Future<bool> Function()? onWeeklyFallback;
+  static DateTime? _fallbackAt, _lastFallbackAttempt, _lastChecklistRefresh;
+  static bool _runningFallback = false;
+  static final _popupEvent = ValueNotifier<ScheduleEvent?>(null);
   @visibleForTesting
   static void resetForTesting(DateTime checkpoint) {
     _ticker?.cancel();
@@ -60,6 +70,10 @@ class NotificationService {
     _generation = 0;
     _events = [];
     onReconcile = null;
+    onWeeklyFallback = null;
+    _fallbackAt = null;
+    _lastFallbackAttempt = null;
+    _lastChecklistRefresh = null;
   }
 
   static bool? _notifications, _exact;
@@ -124,6 +138,22 @@ class NotificationService {
       if (call.method == 'resumed') {
         await reconcile();
       }
+      if (call.method == 'openAlarmCenter') {
+        alarmCenterRequest.value++;
+      }
+      if (call.method == 'appBlocked' && Platform.isWindows) {
+        final notice = LocalNotification(
+          identifier: 'tta-focus-blocked',
+          title: '오늘의 지난 계획을 확인하세요',
+          body: '알림 센터에서 완료를 체크하면 앱을 열 수 있어요.',
+        );
+        notice.onClick = () async {
+          alarmCenterRequest.value++;
+          await windowManager.show();
+          await windowManager.focus();
+        };
+        await notice.show();
+      }
     });
     if (Platform.isAndroid) {
       final pending = await channel.invokeMapMethod<String, dynamic>(
@@ -133,6 +163,13 @@ class NotificationService {
     }
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _pump());
     await refreshDiagnostics();
+  }
+
+  static Future<void> openInitialAlarmCenter() async {
+    if (Platform.isAndroid &&
+        await channel.invokeMethod<bool>('takeAlarmCenterRequest') == true) {
+      alarmCenterRequest.value++;
+    }
   }
 
   static Future<void> requestPermissionsOnAppStart() async {
@@ -162,6 +199,7 @@ class NotificationService {
     _refreshing = true;
     try {
       await onReconcile?.call();
+      await _refreshChecklist();
       await _pump();
     } catch (e) {
       _log('복귀 동기화 대기: $e');
@@ -170,8 +208,26 @@ class NotificationService {
     }
   }
 
-  static Future<void> scheduleAlarms(List<DayPlan> plans) {
+  static Future<void> scheduleDocument(
+    String text,
+    List<Map<String, String>> archives,
+  ) {
+    final combined = [
+      text,
+      ...archives.map((a) => a['content'] ?? ''),
+    ].join('\n\n');
+    return scheduleAlarms(
+      ScheduleParser.parse(combined),
+      fallbackAt: WeeklyFallback.next(text, archives, DateTime.now())?.deadline,
+    );
+  }
+
+  static Future<void> scheduleAlarms(
+    List<DayPlan> plans, {
+    DateTime? fallbackAt,
+  }) {
     final generation = ++_generation;
+    final revision = currentRevision;
     final events = buildScheduleEvents(plans);
     final operation = _queue
         .catchError((Object e) {
@@ -180,6 +236,7 @@ class NotificationService {
         .then((_) async {
           if (generation != _generation) return;
           _events = events;
+          _fallbackAt = fallbackAt;
           final now = DateTime.now();
           final future = events
               .where((e) => e.time.isAfter(now) && !_disabled.contains(e.id))
@@ -192,15 +249,20 @@ class NotificationService {
                 .invokeMapMethod<String, dynamic>('replaceAlarms', {
                   'events': jsonEncode(
                     events
-                        .where((e) => e.time.isAfter(now))
+                        .where(
+                          (e) =>
+                              e.time.isAfter(now) || e.isChecklistItemOn(now),
+                        )
                         .map((e) => e.toJson())
                         .toList(),
                   ),
-                  'revision': currentRevision,
+                  'revision': revision,
+                  'weeklyFallbackAt': fallbackAt?.millisecondsSinceEpoch ?? 0,
                   'disabled': _disabled.toList(),
                 });
             _success = (result?['scheduled'] as num?)?.toInt() ?? 0;
           }
+          await _refreshChecklist();
           await _pump();
           await refreshDiagnostics();
         });
@@ -209,10 +271,18 @@ class NotificationService {
   }
 
   static Future<void> _pump() async {
-    if (_pumping || _events.isEmpty) return;
+    if (_pumping) return;
     _pumping = true;
     try {
       final now = DateTime.now();
+      if (_initialized &&
+          (_lastChecklistRefresh == null ||
+              now.difference(_lastChecklistRefresh!).abs() >=
+                  const Duration(seconds: 5))) {
+        await _refreshChecklist();
+      }
+      _runDueFallback(now);
+      if (_events.isEmpty) return;
       final after = _checkpoint ?? now;
       if (now.difference(after).inMinutes > 2 && !_refreshing) {
         // Reconciliation queues scheduleAlarms itself. Awaiting it from a
@@ -252,6 +322,42 @@ class NotificationService {
     } finally {
       _pumping = false;
     }
+  }
+
+  static Future<void> _refreshChecklist() async {
+    if (!_initialized || !PlanCompletion.supported) return;
+    _lastChecklistRefresh = DateTime.now();
+    try {
+      await PlanCompletion.refresh(_events);
+    } catch (e) {
+      _log('완료 체크 동기화 대기: $e');
+    }
+  }
+
+  static void _runDueFallback(DateTime now) {
+    final run = onWeeklyFallback;
+    final deadline = _fallbackAt;
+    final lastAttempt = _lastFallbackAttempt;
+    if (run == null ||
+        deadline == null ||
+        deadline.isAfter(now) ||
+        _runningFallback ||
+        (lastAttempt != null &&
+            now.difference(lastAttempt).abs() < const Duration(minutes: 1))) {
+      return;
+    }
+    _lastFallbackAttempt = now;
+    _runningFallback = true;
+    unawaited(() async {
+      try {
+        await run();
+        if (_fallbackAt == deadline) _fallbackAt = null;
+      } catch (e) {
+        _log('지난주 계획 복사 대기: $e');
+      } finally {
+        _runningFallback = false;
+      }
+    }());
   }
 
   static bool isEnabled(int id) => !_disabled.contains(id);
@@ -295,6 +401,50 @@ class NotificationService {
   }
 
   static void _showInAppPopup(ScheduleEvent event) {
+    final context = scheduleNavigatorKey.currentContext;
+    if (!event.isDigest && context != null) {
+      final alreadyShown = _popupEvent.value != null;
+      _popupEvent.value = event;
+      if (alreadyShown) return;
+      if (Platform.isWindows) unawaited(windowManager.show());
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (context) => ValueListenableBuilder(
+            valueListenable: _popupEvent,
+            builder: (context, current, _) {
+              if (current == null) return const SizedBox.shrink();
+              return AlertDialog(
+                title: Text(current.title),
+                scrollable: true,
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(current.body),
+                    PlanChecklist(before: current.planStart ?? current.time),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('닫기'),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      editRequestNotifier.value = current.toJson();
+                    },
+                    child: const Text('계획 수정'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ).whenComplete(() => _popupEvent.value = null),
+      );
+      return;
+    }
     final messenger = globalMessengerKey.currentState;
     if (messenger == null) return;
     messenger.clearSnackBars();

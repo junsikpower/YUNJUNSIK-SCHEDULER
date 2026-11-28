@@ -6,6 +6,7 @@ import 'windows_firestore_writer.dart';
 import 'schedule_parser.dart';
 import 'schedule_events.dart';
 import 'document_payload.dart';
+import 'weekly_fallback.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,6 +43,7 @@ class FirestoreService {
     required String text,
     int expectedRevision = 0,
     List<Map<String, String>> archives = const [],
+    bool updateLocalDraft = true,
   }) async {
     try {
       final root = _db.collection('schedules').doc(_userId);
@@ -50,9 +52,11 @@ class FirestoreService {
         ...archives.map((a) => a['content'] ?? ''),
       ].join('\n\n');
       final now = DateTime.now();
-      final alarms = buildScheduleEvents(
-        ScheduleParser.parse(compiledText),
-      ).where((e) => e.time.isAfter(now)).map((e) => e.toJson()).toList();
+      final fallback = WeeklyFallback.next(text, archives, now);
+      final alarms = buildScheduleEvents(ScheduleParser.parse(compiledText))
+          .where((e) => e.time.isAfter(now) || e.isChecklistItemOn(now))
+          .map((e) => e.toJson())
+          .toList();
       final payload = jsonEncode({
         'text': text,
         'archives': archives,
@@ -67,6 +71,7 @@ class FirestoreService {
         'archives': chunked ? <Map<String, String>>[] : archives,
         'alarmEvents': chunked ? <Map<String, dynamic>>[] : alarms,
         'alarmSchema': 2,
+        'weeklyFallbackAt': fallback?.deadline.millisecondsSinceEpoch ?? 0,
         'storageFormat': chunked ? 'chunks-v1' : 'inline-v1',
         'payloadHash': hash,
         'chunkCount': chunks.length,
@@ -106,15 +111,9 @@ class FirestoreService {
               if (current != expectedRevision) throw ScheduleConflict(current);
               final next = current + 1;
               transaction.set(root.collection('entries').doc(docId), {
-                'text': chunked ? '' : text,
-                'archives': chunked ? <Map<String, String>>[] : archives,
+                ...entryFields,
                 'updatedAt': FieldValue.serverTimestamp(),
                 'revision': next,
-                'alarmEvents': chunked ? <Map<String, dynamic>>[] : alarms,
-                'alarmSchema': 2,
-                'storageFormat': chunked ? 'chunks-v1' : 'inline-v1',
-                'payloadHash': hash,
-                'chunkCount': chunks.length,
               }, SetOptions(merge: true));
               transaction.set(root, {
                 'currentRevision': next,
@@ -122,17 +121,54 @@ class FirestoreService {
               }, SetOptions(merge: true));
               return next;
             });
-      await _saveLocal(text, archives);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('tta_revision', revision);
-      await prefs.setBool('tta_editor_dirty', false);
+      if (updateLocalDraft) await cacheRemoteDraft(text, archives, revision);
       return revision;
     } catch (e) {
       // 인터넷 오류가 나도 최소한 로컬에는 저장
-      await saveEditorDraft(text, archives, expectedRevision);
+      if (updateLocalDraft) {
+        await saveEditorDraft(text, archives, expectedRevision);
+      }
       if (e is RevisionMismatch) throw ScheduleConflict(e.revision);
       rethrow; // 에러를 상위로 전달 (UI에서 처리)
     }
+  }
+
+  static Future<bool> applyWeeklyFallback({
+    DateTime? at,
+    String? activeDraft,
+  }) async {
+    final now = at ?? DateTime.now();
+    final query = await _db
+        .collection('schedules')
+        .doc(_userId)
+        .collection('entries')
+        .orderBy('updatedAt', descending: true)
+        .limit(1)
+        .get(const GetOptions(source: Source.server));
+    if (query.docs.isEmpty) return false;
+    final data = await _readDocument(query.docs.first);
+    final archives = safeParseArchives(data['archives']);
+    final copy = WeeklyFallback.next(data['text'] as String, archives, now);
+    if (copy == null || copy.deadline.isAfter(now)) return false;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final draft =
+        activeDraft ??
+        (prefs.getBool('tta_editor_dirty') == true
+            ? prefs.getString(_localKey)
+            : null);
+    if (draft != null && WeeklyFallback.containsPlan(draft, copy.target, now)) {
+      throw StateError('새 계획 초안 저장 대기');
+    }
+    await saveScheduleText(
+      docId: _todayDocId(now),
+      text: copy.text,
+      archives: archives,
+      expectedRevision: data['revision'] as int,
+      updateLocalDraft: false,
+    );
+    return true;
   }
 
   // ─── 오늘 날짜 문서를 Firestore에서 불러오기 ────────────────────
@@ -249,8 +285,8 @@ class FirestoreService {
   }
 
   // ─── 오늘 날짜 ID 생성 (예: "2026-04-11") ────────────────────
-  static String _todayDocId() {
-    final now = DateTime.now();
+  static String _todayDocId([DateTime? date]) {
+    final now = date ?? DateTime.now();
     return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 

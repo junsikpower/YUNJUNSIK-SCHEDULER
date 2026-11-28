@@ -17,7 +17,9 @@ class MainActivity : FlutterActivity() {
         bridge!!.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
-                    "replaceAlarms" -> result.success(ScheduleRuntime.replace(this, call.argument<String>("events") ?: "[]", call.argument<Number>("revision")?.toLong() ?: 0))
+                    "replaceAlarms" -> result.success(ScheduleRuntime.replace(this,
+                        call.argument<String>("events") ?: "[]", call.argument<Number>("revision")?.toLong() ?: 0,
+                        call.argument<Number>("weeklyFallbackAt")?.toLong()))
                     "setEnabled" -> { ScheduleRuntime.setEnabled(this, call.argument<Number>("id")!!.toInt(), call.argument<Boolean>("enabled") == true); result.success(null) }
                     "status" -> result.success(ScheduleRuntime.status(this))
                     "setMonitorEnabled" -> { ScheduleRuntime.setMonitorEnabled(this, call.argument<Boolean>("enabled") == true); result.success(ScheduleRuntime.status(this)) }
@@ -25,6 +27,18 @@ class MainActivity : FlutterActivity() {
                     "requestBatteryPermission" -> { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))); result.success(null) }
                     "openAppSettings" -> { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))); result.success(null) }
                     "takeEditRequest" -> result.success(takeEdit())
+                    "takeAlarmCenterRequest" -> result.success(takeAlarmCenter())
+                    "planChecklist" -> result.success(FocusRuntime.checklist(this))
+                    "setPlanCompleted" -> {
+                        FocusRuntime.setCompleted(this, call.argument<Number>("id")!!.toInt(), call.argument<Boolean>("done") == true)
+                        result.success(null)
+                    }
+                    "focusSettings" -> result.success(FocusRuntime.settings(this))
+                    "setBlockedApps" -> {
+                        FocusRuntime.setApps(this, requireNotNull(call.arguments<List<String>>()))
+                        result.success(null)
+                    }
+                    "openAccessibilitySettings" -> { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); result.success(null) }
                     "requestOverlayPermission" -> { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))); result.success(null) }
                     "requestFullScreenPermission" -> { if (Build.VERSION.SDK_INT >= 34) startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))); result.success(null) }
                     else -> result.notImplemented()
@@ -33,6 +47,11 @@ class MainActivity : FlutterActivity() {
         }
         // Spark mode uses a direct change listener; no unused FCM token writes.
         ScheduleRuntime.ensureSyncJob(this)
+    }
+    private fun takeAlarmCenter(): Boolean {
+        if (intent?.action != FocusRuntime.OPEN_CENTER) return false
+        intent.action = null
+        return true
     }
     private fun takeEdit(): Map<String, Any>? {
         val raw = intent?.getStringExtra("editEvent") ?: return null
@@ -44,6 +63,11 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         takeEdit()?.let { bridge?.invokeMethod("editPlan", it) }
+        if (intent.action == FocusRuntime.OPEN_CENTER) bridge?.invokeMethod("openAlarmCenter", null, object : MethodChannel.Result {
+            override fun success(result: Any?) { if (this@MainActivity.intent === intent) takeAlarmCenter() }
+            override fun error(code: String, message: String?, details: Any?) {}
+            override fun notImplemented() {}
+        })
     }
     override fun onResume() {
         super.onResume()

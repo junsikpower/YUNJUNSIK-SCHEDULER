@@ -30,7 +30,7 @@ object ScheduleRuntime {
     private fun prefs(c: Context) = c.getSharedPreferences("tta_native_v2", Context.MODE_PRIVATE)
     private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
     private fun notices(c: Context) = c.getSystemService(NotificationManager::class.java)
-    private fun events(c: Context): List<JSONObject> {
+    internal fun events(c: Context): List<JSONObject> {
         val array = JSONArray(prefs(c).getString("events", "[]"))
         return (0 until array.length()).map { array.getJSONObject(it) }
     }
@@ -38,7 +38,7 @@ object ScheduleRuntime {
     private fun pending(c: Context, id: Int) = PendingIntent.getBroadcast(c, id,
         Intent(c, ScheduleAlarmReceiver::class.java).putExtra("eventId", id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    @Synchronized fun replace(c: Context, raw: String, revision: Long = 0): Map<String, Any> {
+    @Synchronized fun replace(c: Context, raw: String, revision: Long = 0, weeklyFallbackAt: Long? = null): Map<String, Any> {
         if (revision > 0 && revision < prefs(c).getLong("appliedRevision", 0)) return mapOf("scheduled" to 0, "ignored" to true)
         val next = JSONArray(raw)
         // Validate before canceling any existing reservation.
@@ -47,6 +47,7 @@ object ScheduleRuntime {
         if (shown >= 0 && (0 until next.length()).none { next.getJSONObject(it).getInt("id") == shown }) dismiss(c)
         for (e in events(c)) alarms(c).cancel(pending(c, e.getInt("id")))
         prefs(c).edit().putString("events", raw).apply { if (revision > 0) putLong("appliedRevision", revision) }.commit()
+        if (weeklyFallbackAt != null) WeeklyFallbackRuntime.observe(c, weeklyFallbackAt, revision)
         var count = 0
         val now = clock()
         for (i in 0 until next.length()) {
@@ -132,14 +133,15 @@ object ScheduleRuntime {
                 }
                 // Server metadata confirmation of an already applied revision needs
                 // no chunk download and no cancellation/rearming of exact alarms.
-                if (revision > 0 && revision == prefs(c).getLong("cloudRevision", 0)) {
+                if (revision > 0 && (revision == prefs(c).getLong("cloudRevision", 0) ||
+                    (doc.getLong("weeklyFallbackAt") == null && revision == prefs(c).getLong("appliedRevision", 0)))) {
                     prefs(c).edit().putLong("lastCheckedAt", System.currentTimeMillis()).putString("syncError", "").apply()
                     finished(); return
                 }
             }
             fun applyEvents(raw: String) {
                 synchronized(this) {
-                    val result = replace(c, raw, revision)
+                     val result = replace(c, raw, revision, doc.getLong("weeklyFallbackAt"))
                     if (result["ignored"] != true) {
                         prefs(c).edit().putLong("cloudVersion", version).putLong("cloudRevision", revision)
                             .putLong("lastCheckedAt", System.currentTimeMillis()).putString("syncError", "").apply()
@@ -190,6 +192,9 @@ object ScheduleRuntime {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(Notification.Action.Builder(null, "계획 수정", editIntent(c, e)).build())
             .addAction(Notification.Action.Builder(null, "닫기", dismissIntent(c, e)).build())
+        if (!e.optBoolean("isDigest")) {
+            builder.addAction(Notification.Action.Builder(null, "완료 체크", FocusRuntime.centerIntent(c)).build())
+        }
         if (!e.optBoolean("isDigest") && (Build.VERSION.SDK_INT < 34 || notices(c).canUseFullScreenIntent())) {
             val full = PendingIntent.getActivity(c, 21006, Intent(c, ScheduleAlarmActivity::class.java)
                 .putExtra("event", e.toString()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -227,6 +232,7 @@ object ScheduleRuntime {
     }
     fun restore(c: Context) {
         replace(c, prefs(c).getString("events", "[]")!!)
+        WeeklyFallbackRuntime.arm(c)
         ensureSyncJob(c)
         sync(c)
     }
@@ -236,6 +242,7 @@ object ScheduleRuntime {
 class ScheduleAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         if (intent.action == "DISMISS") { ScheduleRuntime.dismiss(c, intent.getBooleanExtra("isDigest", false)); return }
+        if (intent.action == WeeklyFallbackRuntime.ACTION) { WeeklyFallbackRuntime.enqueue(c); return }
         if (intent.action != null) {
             ScheduleRuntime.restore(c)
             // Only system boot/update actions restart an explicitly enabled monitor.
@@ -260,6 +267,35 @@ private fun card(c: Context, event: JSONObject, close: () -> Unit, edit: () -> U
         addView(TextView(c).apply { text = event.optString("dateLabel"); setTextColor(Color.rgb(45, 105, 178)); textSize = 13f })
         addView(TextView(c).apply { text = event.optString("title"); textSize = 22f; setTextColor(Color.rgb(37, 53, 73)); setPadding(0, dp(10), 0, dp(10)) })
         addView(TextView(c).apply { text = event.optString("body"); textSize = 17f; maxLines = 8; setTextColor(Color.rgb(37, 53, 73)) })
+        val previous = FocusRuntime.checklist(c, event.optLong("planStart", event.optLong("time")))
+        if (previous.isNotEmpty()) {
+            addView(TextView(c).apply {
+                text = "오늘의 지난 계획"; textSize = 14f
+                setTextColor(Color.rgb(45, 105, 178)); setPadding(0, dp(12), 0, 0)
+            })
+            val height = minOf(dp(200), c.resources.displayMetrics.heightPixels / 3)
+            addView(ScrollView(c).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, minOf(height, dp(48) * previous.size))
+                addView(LinearLayout(c).apply {
+                    orientation = LinearLayout.VERTICAL
+                    previous.forEach { item ->
+                        addView(CheckBox(c).apply {
+                            text = item.getValue("label") as String
+                            isChecked = item.getValue("done") as Boolean
+                            minHeight = dp(48)
+                            setTextColor(Color.rgb(37, 53, 73))
+                            setOnClickListener {
+                                try { FocusRuntime.setCompleted(c, item.getValue("id") as Int, isChecked) }
+                                catch (_: IllegalStateException) {
+                                    isChecked = !isChecked
+                                    Toast.makeText(c, "완료 기록을 저장할 수 없어요.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        })
+                    }
+                })
+            })
+        }
         addView(LinearLayout(c).apply {
             gravity = Gravity.END; setPadding(0, dp(16), 0, 0)
             addView(Button(c).apply { text = "× 닫기"; setOnClickListener { close() } })

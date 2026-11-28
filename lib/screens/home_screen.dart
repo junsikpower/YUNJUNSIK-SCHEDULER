@@ -9,7 +9,6 @@ import '../widgets/virtual_document_editor.dart';
 import '../widgets/planner_button.dart';
 import '../engine/firestore_service.dart';
 import '../engine/archive_insertion.dart';
-import '../engine/schedule_parser.dart';
 import '../widgets/planner_brand.dart';
 import '../widgets/notebook_heading.dart';
 import '../widgets/schedule_settings_dialog.dart';
@@ -128,6 +127,10 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     editRequestNotifier.addListener(_openRequestedPlan);
+    NotificationService.onWeeklyFallback = () =>
+        FirestoreService.applyWeeklyFallback(
+          activeDraft: _isDirty ? _controller.text : null,
+        );
     NotificationService.onReconcile = () async {
       final data = await FirestoreService.loadLatestSaved();
       if (data == null) return;
@@ -138,11 +141,10 @@ class _HomeScreenState extends State<HomeScreen> {
       NotificationService.currentRevision =
           (data['revision'] as num?)?.toInt() ?? 0;
       final archives = FirestoreService.safeParseArchives(data['archives']);
-      final text = [
+      await NotificationService.scheduleDocument(
         data['text'] as String? ?? '',
-        ...archives.map((a) => a['content'] ?? ''),
-      ].join('\n\n');
-      await NotificationService.scheduleAlarms(ScheduleParser.parse(text));
+        archives,
+      );
     };
     WidgetsBinding.instance.addPostFrameCallback((_) => _openRequestedPlan());
     // 앱 시작 시 이전에 저장한 내용 자동 불러오기
@@ -508,13 +510,7 @@ class _HomeScreenState extends State<HomeScreen> {
           return;
         }
 
-        final combinedBuffer = StringBuffer(text);
-        for (final archive in archives) {
-          combinedBuffer.writeln('\n\n${archive['content']}');
-        }
-        await NotificationService.scheduleAlarms(
-          ScheduleParser.parse(combinedBuffer.toString()),
-        );
+        await NotificationService.scheduleDocument(text, archives);
       }
     } catch (_) {
       // 불러오기 실패해도 앱은 계속 실행
@@ -581,12 +577,9 @@ class _HomeScreenState extends State<HomeScreen> {
         // 핵심: 클라우드 텍스트 변경 시 이 기기에서도 시스템 알림 재예약
         if (changed || _pendingRemote != null) {
           NotificationService.currentRevision = incomingRevision;
-          final combinedBuffer = StringBuffer(incomingText);
-          for (final archive in incomingArchives) {
-            combinedBuffer.writeln('\n\n${archive['content']}');
-          }
-          await NotificationService.scheduleAlarms(
-            ScheduleParser.parse(combinedBuffer.toString()),
+          await NotificationService.scheduleDocument(
+            incomingText,
+            incomingArchives,
           );
         }
       } catch (_) {
@@ -629,13 +622,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _lastSyncedText = submittedText;
       _isDirty = _controller.text != submittedText;
       // 💡 저장 성공 시, 백그라운드 & 인앱 실제 알람 스케줄 예약
-      final combinedBuffer = StringBuffer(submittedText);
-      for (final archive in _archives) {
-        combinedBuffer.writeln('\n\n${archive['content']}');
-      }
-      await NotificationService.scheduleAlarms(
-        ScheduleParser.parse(combinedBuffer.toString()),
-      );
+      await NotificationService.scheduleDocument(submittedText, _archives);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -867,7 +854,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _previewDebounce?.cancel();
     editRequestNotifier.removeListener(_openRequestedPlan);
     _searchController.dispose();
-    NotificationService.onReconcile = null;
+    if (!widget.preview) {
+      NotificationService.onReconcile = null;
+      NotificationService.onWeeklyFallback = null;
+    }
     _todayTextSub?.cancel();
     _controller.dispose();
     _focusNode.dispose();

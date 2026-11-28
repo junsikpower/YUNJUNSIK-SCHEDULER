@@ -81,6 +81,7 @@ rollback/crash-recovery/
 # Regenerated platform tooling and caches.
 **/node_modules/
 /android/build/
+/android/.kotlin/
 /android/gradle.properties.local
 /android/local.properties
 /android/key.properties

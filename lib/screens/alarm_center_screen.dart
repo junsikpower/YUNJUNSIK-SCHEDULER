@@ -4,6 +4,9 @@ import '../engine/firestore_service.dart';
 import '../engine/schedule_parser.dart';
 import '../engine/schedule_events.dart';
 import '../engine/notification_service.dart';
+import '../engine/plan_completion.dart';
+import '../widgets/focus_settings_dialog.dart';
+import '../widgets/plan_checklist.dart';
 
 /// 알람 센터 화면
 /// - 시스템이 자동으로 예약한 오늘의 알람 목록을 확인하는 화면
@@ -59,8 +62,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
         stream: FirestoreService.watchActiveData(),
         initialData: FirestoreService.latestActiveData,
         builder: (context, snapshot) {
-          final data = snapshot.data;
-          if (data == null) return _buildEmptyState(context);
+          final data = snapshot.data ?? const <String, dynamic>{};
 
           final mainText = data['text'] as String? ?? '';
           final archives = FirestoreService.safeParseArchives(data['archives']);
@@ -75,63 +77,43 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
           final alarms = _buildAlarmItems(dayPlans);
           _syncEnabledState(alarms);
 
-          if (alarms.isEmpty) {
-            return _buildEmptyState(context);
-          }
-
-          return Column(
-            children: [
-              _buildInfoCard(),
-              Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 8,
-                    horizontal: 16,
-                  ),
-                  itemCount: alarms.length,
-                  itemBuilder: (context, index) {
-                    final alarm = alarms[index];
-                    return _buildAlarmTile(alarm, dayPlans);
-                  },
+          final header = [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const PlanChecklist(),
+                    if (PlanCompletion.supported)
+                      TextButton.icon(
+                        icon: const Icon(Icons.apps_outlined),
+                        label: const Text('차단할 앱 선택'),
+                        onPressed: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => const FocusSettingsDialog(),
+                        ),
+                      ),
+                  ],
                 ),
               ),
-            ],
+            ),
+            _buildInfoCard(),
+            if (alarms.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: Text('아직 등록된 알림이 없어요')),
+              ),
+          ];
+          return ListView.builder(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+            itemCount: header.length + alarms.length,
+            itemBuilder: (_, index) => index < header.length
+                ? header[index]
+                : _buildAlarmTile(alarms[index - header.length]),
           );
         },
       ),
-    );
-  }
-
-  Widget _buildEmptyState(BuildContext context) {
-    return Column(
-      children: [
-        _buildInfoCard(),
-        Expanded(
-          child: Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  '🔔',
-                  style: TextStyle(
-                    fontSize: 60,
-                    color: AppColors.accent.withValues(alpha: 0.25),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  '아직 등록된 알림이 없어요',
-                  style: TextStyle(
-                    color: AppColors.textGray,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -212,7 +194,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
     }
   }
 
-  Widget _buildAlarmTile(_AlarmItem alarm, List<DayPlan> dayPlans) {
+  Widget _buildAlarmTile(_AlarmItem alarm) {
     final isDigest = alarm.isDigest;
     final isEnabled = _alarmEnabled[alarm.id] ?? true;
     return Container(
