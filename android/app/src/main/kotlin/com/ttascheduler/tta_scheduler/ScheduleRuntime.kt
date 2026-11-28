@@ -267,7 +267,7 @@ private fun card(c: Context, event: JSONObject, close: () -> Unit, edit: () -> U
         addView(TextView(c).apply { text = event.optString("dateLabel"); setTextColor(Color.rgb(45, 105, 178)); textSize = 13f })
         addView(TextView(c).apply { text = event.optString("title"); textSize = 22f; setTextColor(Color.rgb(37, 53, 73)); setPadding(0, dp(10), 0, dp(10)) })
         addView(TextView(c).apply { text = event.optString("body"); textSize = 17f; maxLines = 8; setTextColor(Color.rgb(37, 53, 73)) })
-        val previous = FocusRuntime.checklist(c, event.optLong("planStart", event.optLong("time")))
+        val previous = FocusRuntime.checklistForAlarm(c, event)
         if (previous.isNotEmpty()) {
             addView(TextView(c).apply {
                 text = "오늘의 지난 계획"; textSize = 14f

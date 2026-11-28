@@ -1,4 +1,9 @@
 <resources>
     <string name="focus_service_title">스케줄러 앱 차단</string>
-    <string name="focus_service_description">선택한 앱을 열었을 때 오늘의 지난 계획이 미완료 상태이면 홈으로 돌아갑니다. 화면 내용은 읽지 않습니다.</string>
+    <string name="focus_service_description">선택한 앱이 화면에 열렸는지 확인하고, 오늘의 지난 계획이 미완료이면 차단 화면을 표시합니다. 앱 식별 정보만 사용하며, 화면의 글이나 입력 내용은 읽지 않습니다.</string>
+    <string name="focus_block_title">오늘의 지난 계획을 확인하세요</string>
+    <string name="focus_block_message">알림 센터에서 미완료 계획을 모두 체크하면 이 앱을 다시 사용할 수 있어요.</string>
+    <string name="focus_block_center">알림 센터 열기</string>
+    <string name="focus_block_home">홈으로</string>
+    <string name="focus_block_center_hint">알림의 안내를 눌러 알림 센터를 열어주세요.</string>
 </resources>

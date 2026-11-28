@@ -121,4 +121,16 @@ class ScheduleRuntimeTest {
         ScheduleRuntime.replace(app, "[]", 1, deadline)
         assertTrue(alarms.scheduledAlarms.isEmpty())
     }
+
+    @Test fun endAlarmIncludesThePlanThatJustBecameCheckable() {
+        now = LocalDateTime.of(2026, 11, 29, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val start = now - 60_000L
+        val plan = JSONObject().put("id", 1).put("time", start)
+            .put("title", "지금 할 계획").put("body", "한 가지 계획").put("checkAt", now)
+        ScheduleRuntime.replace(app, JSONArray().put(plan).toString(), 1)
+        val startAlarm = JSONObject().put("time", start).put("planStart", start).put("title", "지금 할 계획")
+        val endAlarm = JSONObject().put("time", now).put("planStart", start).put("title", "계획 종료")
+        assertTrue(FocusRuntime.checklistForAlarm(app, startAlarm).isEmpty())
+        assertEquals(listOf(1), FocusRuntime.checklistForAlarm(app, endAlarm).map { it["id"] })
+    }
 }

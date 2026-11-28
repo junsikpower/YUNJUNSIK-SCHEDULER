@@ -14,6 +14,8 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
   List<BlockedApp>? _apps;
   Set<String> _selected = {};
   bool _enabled = false;
+  bool _connected = false;
+  int _pendingChecks = 0;
   bool _busy = false;
   String? _error;
   String _search = '';
@@ -44,6 +46,8 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
         _apps = settings.apps;
         _selected = settings.selected;
         _enabled = settings.enabled;
+        _connected = settings.connected;
+        _pendingChecks = settings.pendingChecks;
         _error = null;
       });
     } catch (_) {
@@ -76,6 +80,14 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
     }
   }
 
+  String get _status {
+    if (!_enabled) return '앱 선택 후 접근성 설정에서 스케줄러 앱 차단을 켜주세요.';
+    if (!_connected) return '접근성 서비스에 연결되지 않았어요. 설정에서 차단을 다시 켜주세요.';
+    if (_selected.isEmpty) return '접근성이 연결됐어요. 차단할 앱을 선택하세요.';
+    if (_pendingChecks == 0) return '차단 준비 완료. 오늘의 미완료 계획이 생기면 선택한 앱을 차단해요.';
+    return '차단 중 · 오늘의 미완료 계획 $_pendingChecks개';
+  }
+
   @override
   Widget build(BuildContext context) {
     final apps = (_apps ?? [])
@@ -94,8 +106,8 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('오늘의 지난 계획을 모두 완료하면 선택한 앱을 다시 사용할 수 있어요.'),
-            if (!_enabled)
+            if (_apps != null) Text(_status),
+            if (_apps != null && !_connected)
               TextButton(
                 onPressed: _openAccessibility,
                 child: const Text('접근성 설정에서 스케줄러 허용'),

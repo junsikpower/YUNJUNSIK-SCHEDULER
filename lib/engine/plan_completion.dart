@@ -110,7 +110,15 @@ class PlanCompletion {
     await _readChecklist();
   });
 
-  static Future<({List<BlockedApp> apps, Set<String> selected, bool enabled})>
+  static Future<
+    ({
+      List<BlockedApp> apps,
+      Set<String> selected,
+      bool enabled,
+      bool connected,
+      int pendingChecks,
+    })
+  >
   appSettings() async {
     final state = (await _channel.invokeMapMethod<String, dynamic>(
       'focusSettings',
@@ -122,6 +130,8 @@ class PlanCompletion {
       ],
       selected: (state['selected'] as List).cast<String>().toSet(),
       enabled: state['enabled'] == true,
+      connected: state['connected'] == true,
+      pendingChecks: state['pendingChecks'] as int? ?? 0,
     );
   }
 

@@ -1,6 +1,5 @@
 package com.ttascheduler.tta_scheduler
 
-import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,11 +7,8 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
-import android.widget.Toast
+import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 
@@ -48,6 +44,12 @@ object FocusRuntime {
 
     fun checklist(context: Context, before: Long? = null): List<Map<String, Any>> =
         checks(context, before).map { it.toMap() }
+
+    fun checklistForAlarm(context: Context, event: JSONObject): List<Map<String, Any>> {
+        val started = event.optLong("planStart", event.optLong("time"))
+        val before = if (event.optString("title") == "계획 종료") event.getLong("time") + 1 else started
+        return checklist(context, before)
+    }
 
     @Synchronized fun setCompleted(context: Context, id: Int, done: Boolean) {
         if (checks(context).none { it.id == id }) return
@@ -85,6 +87,8 @@ object FocusRuntime {
                 .map { mapOf("id" to it.key, "label" to it.value) },
             "selected" to selected.toList(),
             "enabled" to enabled,
+            "connected" to (enabled && FocusAccessibilityService.connected),
+            "pendingChecks" to checks(context).count { !it.done },
         )
     }
 
@@ -94,14 +98,19 @@ object FocusRuntime {
         if (ids.isEmpty()) context.getSystemService(NotificationManager::class.java).cancel(NOTICE)
     }
 
+    fun hasSelectedApps(context: Context) = selected(context).isNotEmpty()
+
     fun isSelected(context: Context, packageName: String) = packageName in selected(context)
 
     fun mustBlock(context: Context, packageName: String): Boolean =
         isSelected(context, packageName) && checks(context).any { !it.done }
 
-    fun centerIntent(context: Context): PendingIntent = PendingIntent.getActivity(context, NOTICE,
+    fun centerActivity(context: Context): Intent =
         Intent(context, MainActivity::class.java).setAction(OPEN_CENTER)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+    fun centerIntent(context: Context): PendingIntent = PendingIntent.getActivity(context, NOTICE,
+        centerActivity(context),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     fun notifyBlocked(context: Context) {
@@ -115,39 +124,5 @@ object FocusRuntime {
             .setContentText("알림 센터에서 완료를 체크하면 앱을 열 수 있어요.")
             .setContentIntent(centerIntent(context)).setAutoCancel(true).setTimeoutAfter(midnight - now)
             .setVisibility(Notification.VISIBILITY_PRIVATE).build())
-    }
-}
-
-class FocusAccessibilityService : AccessibilityService() {
-    private val handler = Handler(Looper.getMainLooper())
-    private var foreground = ""
-    private val watch = object : Runnable {
-        override fun run() {
-            if (!FocusRuntime.isSelected(this@FocusAccessibilityService, foreground)) return
-            if (FocusRuntime.mustBlock(this@FocusAccessibilityService, foreground) && performGlobalAction(GLOBAL_ACTION_HOME)) {
-                foreground = ""
-                Toast.makeText(this@FocusAccessibilityService,
-                    "알림 센터에서 지난 계획을 완료하면 다시 열 수 있어요.", Toast.LENGTH_SHORT).show()
-                FocusRuntime.notifyBlocked(this@FocusAccessibilityService)
-            } else {
-                handler.postDelayed(this, 1500L)
-            }
-        }
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        foreground = event.packageName?.toString() ?: return
-        handler.removeCallbacks(watch)
-        handler.post(watch)
-    }
-
-    override fun onInterrupt() {
-        foreground = ""
-        handler.removeCallbacks(watch)
-    }
-
-    override fun onDestroy() {
-        onInterrupt()
-        super.onDestroy()
     }
 }
