@@ -37,7 +37,7 @@ void main() {
   );
 
   testWidgets(
-    'an idle Windows alarm dismisses one minute after input',
+    'a Windows alarm stays open when idle and closes on request',
     (tester) async {
       const windowChannel = MethodChannel('window_manager');
       const notificationChannel = MethodChannel('local_notifier');
@@ -82,11 +82,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);
 
-      await tester.pump(const Duration(seconds: 45));
-      await tester.sendKeyEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.pump(const Duration(seconds: 59));
+      await tester.pump(const Duration(minutes: 2));
       expect(find.byType(AlertDialog), findsOneWidget);
-      await tester.pump(const Duration(seconds: 2));
+      await tester.tap(find.text('닫기'));
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
     },

@@ -60,12 +60,10 @@ class NotificationService {
   static bool _runningFallback = false;
   static final _popupEvent = ValueNotifier<ScheduleEvent?>(null);
   static DialogRoute<void>? _popupRoute;
-  static Timer? _popupTimeout;
   @visibleForTesting
   static void resetForTesting(DateTime checkpoint) {
     _ticker?.cancel();
     _ticker = null;
-    _popupTimeout?.cancel();
     _checkpoint = checkpoint;
     _queue = Future.value();
     _pumping = false;
@@ -431,11 +429,7 @@ class NotificationService {
     if (!event.isDigest && context != null && navigator != null) {
       if (Platform.isWindows) PlanCompletion.setWindowsReviewOpen(true);
       _popupEvent.value = event;
-      final existing = _popupRoute;
-      if (existing != null && existing.isActive) {
-        _resetPopupTimeout(existing);
-        return;
-      }
+      if (_popupRoute?.isActive == true) return;
       if (Platform.isWindows) unawaited(windowManager.show());
       final route = DialogRoute<void>(
         context: context,
@@ -443,63 +437,47 @@ class NotificationService {
           valueListenable: _popupEvent,
           builder: (context, current, _) {
             if (current == null) return const SizedBox.shrink();
-            return Listener(
-              onPointerDown: (_) => _resetPopupTimeout(_popupRoute),
-              onPointerSignal: (_) => _resetPopupTimeout(_popupRoute),
-              child: AlertDialog(
-                title: Text(current.title),
-                scrollable: true,
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(current.body),
-                    PlanChecklist(
-                      before: current.title == '계획 종료'
-                          ? current.time.add(const Duration(milliseconds: 1))
-                          : current.planStart ?? current.time,
-                    ),
-                  ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: _openAlarmCenter,
-                    child: const Text('알림 센터'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('닫기'),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      editRequestNotifier.value = current.toJson();
-                    },
-                    child: const Text('계획 수정'),
+            return AlertDialog(
+              title: Text(current.title),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(current.body),
+                  PlanChecklist(
+                    before: current.title == '계획 종료'
+                        ? current.time.add(const Duration(milliseconds: 1))
+                        : current.planStart ?? current.time,
                   ),
                 ],
               ),
+              actions: [
+                TextButton(
+                  onPressed: _openAlarmCenter,
+                  child: const Text('알림 센터'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('닫기'),
+                ),
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    editRequestNotifier.value = current.toJson();
+                  },
+                  child: const Text('계획 수정'),
+                ),
+              ],
             );
           },
         ),
       );
       _popupRoute = route;
-      final focus = FocusManager.instance;
-      KeyEventResult recordInteraction(KeyEvent event) {
-        if (route.isCurrent) _resetPopupTimeout(route);
-        return KeyEventResult.ignored;
-      }
-
-      if (Platform.isWindows) focus.addEarlyKeyEventHandler(recordInteraction);
       unawaited(navigator.push(route));
-      _resetPopupTimeout(route);
       unawaited(
         route.completed.then((_) {
-          if (Platform.isWindows) {
-            focus.removeEarlyKeyEventHandler(recordInteraction);
-          }
           if (_popupRoute != route) return;
-          _popupTimeout?.cancel();
           _popupRoute = null;
           _popupEvent.value = null;
           if (!Platform.isWindows) return;
@@ -527,17 +505,8 @@ class NotificationService {
     );
   }
 
-  static void _resetPopupTimeout(DialogRoute<void>? route) {
-    if (!Platform.isWindows || route == null) return;
-    _popupTimeout?.cancel();
-    _popupTimeout = Timer(const Duration(minutes: 1), () {
-      if (route.isActive) route.navigator?.removeRoute(route);
-    });
-  }
-
   static void dispose() {
     _ticker?.cancel();
-    _popupTimeout?.cancel();
     if (Platform.isWindows) {
       unawaited(PlanCompletion.browser.stop());
       unawaited(PlanCompletion.stopWindows());
