@@ -90,6 +90,9 @@ void main() {
         ),
       ]);
       expect(PlanCompletion.checklist.value.map((row) => row.id), [12]);
+      PlanCompletion.advanceWindowsReview(
+        now.subtract(const Duration(milliseconds: 1)),
+      );
       await PlanCompletion.setSites([BlockedSite.parse('youtube.com')]);
       final socket = await WebSocket.connect(
         'ws://127.0.0.1:${bridge.boundPort}/focus',
@@ -99,7 +102,22 @@ void main() {
       final states = StreamIterator(socket);
       addTearDown(states.cancel);
       expect(await states.moveNext(), isTrue);
+      expect(jsonDecode(states.current)['sites'], isEmpty);
+      PlanCompletion.advanceWindowsReview(now);
+      await PlanCompletion.refresh();
+      expect(await states.moveNext(), isTrue);
       expect(jsonDecode(states.current)['sites'], isNotEmpty);
+
+      PlanCompletion.setWindowsReviewOpen(true);
+      expect(await states.moveNext(), isTrue);
+      expect(jsonDecode(states.current)['sites'], isEmpty);
+      await PlanCompletion.refresh();
+      expect(PlanCompletion.checklist.value.single.done, isFalse);
+      PlanCompletion.setWindowsReviewOpen(false);
+      await PlanCompletion.refresh();
+      expect(await states.moveNext(), isTrue);
+      expect(jsonDecode(states.current)['sites'], isNotEmpty);
+
       final remote = FirestoreService.scheduleEntries.doc(
         completionDocument(completionDay(now)),
       );

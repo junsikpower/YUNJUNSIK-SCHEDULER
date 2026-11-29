@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "스케줄러 사이트 차단",
-  "description": "스케줄러에서 고른 사이트를 오늘의 지난 계획이 완료될 때까지 제한합니다.",
-  "version": "1.0.0",
+  "description": "스케줄러에서 고른 사이트를 지난 계획이 완료될 때까지 제한합니다.",
+  "version": "1.0.1",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsTBntbLbCUqDEyf6SWBh5Gn6qUpTymHtSCFbYACZoIJBFbhY+LL27d/v4LAtxnNiiI0zEeW8UTc19nVhinBTPthWYGpiABMMBP/vE0GO6a/Z72xbrKT5Gw2gvkrokcGvPFZX+Y5RvPJfZI7YC2hCgfWRcsjjMvmf51Bcnf5uSCzjeajJi3A9VRuZM+LHORThXarZsT6H74CLKeSRHdDE+Z+qqJMPzuVQOjF0IDLIkB0rlCPLVjNlh69r0AMF4oLMJ6Xc5+DEz2wZjY020STE5sM3qkhI9t+/n0YTPliSoqA/EWmoV3T0XcgyGc9RujQEmmMRVZN2N4vbQeOavSIjdwIDAQAB",
   "permissions": ["alarms", "declarativeNetRequestWithHostAccess"],

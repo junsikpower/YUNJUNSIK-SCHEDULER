@@ -7,10 +7,16 @@ let retryTimer;
 let rules = [];
 let patterns = [];
 let applying = Promise.resolve();
+const tabUrls = new Map();
 
-function redirectTab(tabId, url) {
-  if (tabId == null || !patterns.some((pattern) => pattern.test(url ?? ''))) return;
-  return chrome.tabs.update(tabId, { url: blockedUrl }).catch(() => {});
+function pageIdentity(address) {
+  const url = new URL(address);
+  if ((url.hostname === 'youtube.com' || url.hostname.endsWith('.youtube.com')) &&
+      url.pathname === '/watch' && url.searchParams.has('v')) {
+    return `${url.origin}/watch?v=${url.searchParams.get('v')}`;
+  }
+  url.hash = '';
+  return url.href;
 }
 
 function applySites(sites) {
@@ -23,10 +29,6 @@ function applySites(sites) {
     });
     rules = nextRules;
     patterns = rules.map((rule) => new RegExp(rule.condition.regexFilter));
-    if (patterns.length > 0) {
-      const tabs = await chrome.tabs.query({});
-      await Promise.all(tabs.map((tab) => redirectTab(tab.id, tab.pendingUrl || tab.url)));
-    }
   });
   applying.catch(console.error);
 }
@@ -49,8 +51,15 @@ function connect() {
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url) redirectTab(tabId, changeInfo.url);
+  if (!changeInfo.url) return;
+  const previous = tabUrls.get(tabId);
+  const current = pageIdentity(changeInfo.url);
+  tabUrls.set(tabId, current);
+  if (current !== previous && patterns.some((pattern) => pattern.test(changeInfo.url))) {
+    chrome.tabs.update(tabId, { url: blockedUrl }).catch(() => {});
+  }
 });
+chrome.tabs.onRemoved.addListener((tabId) => tabUrls.delete(tabId));
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.url !== blockedUrl || message !== 'openAlarmCenter') return;
@@ -71,6 +80,9 @@ applying = chrome.declarativeNetRequest.getSessionRules().then(async (existing) 
     await chrome.declarativeNetRequest.updateSessionRules({
       removeRuleIds: existing.map((rule) => rule.id),
     });
+  }
+  for (const tab of await chrome.tabs.query({})) {
+    if (tab.url && !tabUrls.has(tab.id)) tabUrls.set(tab.id, pageIdentity(tab.url));
   }
 });
 applying.catch(console.error).finally(connect);

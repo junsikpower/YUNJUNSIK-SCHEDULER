@@ -20,22 +20,37 @@ object FocusRuntime {
     private fun prefs(context: Context) = context.getSharedPreferences("tta_focus", Context.MODE_PRIVATE)
     private fun day(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate()
     private fun selected(context: Context) = prefs(context).getStringSet("apps", emptySet()).orEmpty()
+    private const val PLAN_START = "지금 할 계획"
 
-    private data class Check(val id: Int, val time: Long, val label: String, val done: Boolean) {
+    private fun sectionDay(event: JSONObject) =
+        event.optString("sectionDay").ifEmpty { day(event.getLong("time")).toString() }
+
+    fun activeSection(context: Context, now: Long): String =
+        activeSection(ScheduleRuntime.events(context), now)
+
+    private fun activeSection(events: List<JSONObject>, now: Long): String {
+        val today = FocusCompletionSync.today(now)
+        return events.asSequence()
+            .filter { it.optString("title") == PLAN_START && it.optLong("sectionUntil") > now }
+            .map(::sectionDay).filter { it < today }.maxOrNull() ?: today
+    }
+
+    private data class Check(val id: Int, val time: Long, val label: String, val done: Boolean, val section: String) {
         fun toMap() = mapOf("id" to id, "time" to time, "label" to label, "done" to done)
     }
 
     private fun checks(context: Context, before: Long? = null): List<Check> {
         val now = ScheduleRuntime.clock()
-        val today = day(now)
-        val done = FocusCompletionSync.completed(context, today.toString())
-        return ScheduleRuntime.events(context).mapNotNull { event ->
-            if (event.optString("title") != "지금 할 계획") return@mapNotNull null
+        val events = ScheduleRuntime.events(context)
+        val section = activeSection(events, now)
+        val done = FocusCompletionSync.completed(context, section)
+        return events.mapNotNull { event ->
+            if (event.optString("title") != PLAN_START || sectionDay(event) != section) return@mapNotNull null
             val time = event.getLong("time")
-            if (time > now || day(time) != today || (before != null && time >= before) ||
+            if (time > now || (before != null && time >= before) ||
                 event.optLong("checkAt", time) > now) return@mapNotNull null
             val id = event.getInt("id")
-            Check(id, time, event.optString("body"), id in done)
+            Check(id, time, event.optString("body"), id in done, section)
         }.sortedBy { it.time }
     }
 
@@ -49,8 +64,8 @@ object FocusRuntime {
     }
 
     @Synchronized fun setCompleted(context: Context, id: Int, done: Boolean) {
-        if (checks(context).none { it.id == id }) return
-        FocusCompletionSync.set(context, FocusCompletionSync.today(ScheduleRuntime.clock()), id, done)
+        val check = checks(context).firstOrNull { it.id == id } ?: return
+        FocusCompletionSync.set(context, check.section, id, done)
         cancelBlockNoticeIfDone(context)
     }
 
@@ -115,7 +130,7 @@ object FocusRuntime {
         val now = System.currentTimeMillis()
         val midnight = day(now).plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         manager.notify(NOTICE, Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_planner).setContentTitle("오늘의 지난 계획을 확인하세요")
+            .setSmallIcon(R.drawable.ic_stat_planner).setContentTitle("지난 계획을 확인하세요")
             .setContentText("알림 센터에서 완료를 체크하면 앱을 열 수 있어요.")
             .setContentIntent(centerIntent(context)).setAutoCancel(true).setTimeoutAfter(midnight - now)
             .setVisibility(Notification.VISIBILITY_PRIVATE).build())

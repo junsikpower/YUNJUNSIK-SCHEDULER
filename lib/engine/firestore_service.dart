@@ -56,10 +56,10 @@ class FirestoreService {
       ].join('\n\n');
       final now = DateTime.now();
       final fallback = WeeklyFallback.next(text, archives, now);
-      final alarms = buildScheduleEvents(ScheduleParser.parse(compiledText))
-          .where((e) => e.time.isAfter(now) || e.isChecklistItemOn(now))
-          .map((e) => e.toJson())
-          .toList();
+      final alarms = retainedScheduleEvents(
+        buildScheduleEvents(ScheduleParser.parse(compiledText)),
+        now,
+      ).map((e) => e.toJson()).toList();
       final payload = jsonEncode({
         'text': text,
         'archives': archives,

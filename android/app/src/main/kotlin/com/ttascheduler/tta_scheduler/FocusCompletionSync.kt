@@ -125,7 +125,7 @@ internal object FocusCompletionSync {
 
     @Synchronized fun start(context: Context) {
         val owner = context.applicationContext
-        val date = today(ScheduleRuntime.clock())
+        val date = FocusRuntime.activeSection(owner, ScheduleRuntime.clock())
         app = owner
         if (day != date) {
             listener?.remove()

@@ -141,7 +141,12 @@ object ScheduleRuntime {
             }
             fun applyEvents(raw: String) {
                 synchronized(this) {
-                     val result = replace(c, raw, revision, doc.getLong("weeklyFallbackAt"))
+                    val previous = prefs(c).getLong("appliedRevision", 0)
+                    // The same revision from an older writer can omit overnight checklist rows.
+                    val keepLocalSections = revision == previous &&
+                        !raw.contains("\"sectionDay\":") && events(c).any { it.has("sectionDay") }
+                    val result = if (keepLocalSections) emptyMap()
+                        else replace(c, raw, revision, doc.getLong("weeklyFallbackAt"))
                     if (result["ignored"] != true) {
                         prefs(c).edit().putLong("cloudVersion", version).putLong("cloudRevision", revision)
                             .putLong("lastCheckedAt", System.currentTimeMillis()).putString("syncError", "").apply()

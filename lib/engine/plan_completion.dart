@@ -23,6 +23,17 @@ class PlanCompletion {
   static List<ScheduleEvent> _events = [];
   static CompletionSync? _sync;
   static Future<void> _pending = Future.value();
+  static DateTime? _windowsReviewedThrough;
+  static bool _windowsReviewOpen = false;
+
+  static void advanceWindowsReview(DateTime through) {
+    _windowsReviewedThrough = through;
+  }
+
+  static void setWindowsReviewOpen(bool open) {
+    _windowsReviewOpen = open;
+    if (open) browser.update([]);
+  }
 
   static Future<void> _enqueue(Future<void> Function() run) {
     final operation = _pending.catchError((Object _) {}).then((_) => run());
@@ -41,6 +52,8 @@ class PlanCompletion {
   static Future<void> stopWindows() async {
     final sync = _sync;
     _sync = null;
+    _windowsReviewedThrough = null;
+    _windowsReviewOpen = false;
     await sync?.close();
   }
 
@@ -69,20 +82,22 @@ class PlanCompletion {
     if (!Platform.isWindows) return;
     final now = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
-    final today = completionDay(now);
-    final legacyDay = '${now.year}-${now.month}-${now.day}';
+    final section = checklistSection(_events, now);
+    final day = completionDay(section);
+    final legacyDay = '${section.year}-${section.month}-${section.day}';
     final cache = prefs.getStringList(_windowsChecks) ?? [];
     final sync = _sync;
     if (sync == null) return;
     await sync.activate(
-      today,
+      day,
       cache.firstOrNull == legacyDay
           ? cache.skip(1).map(int.tryParse).whereType<int>()
           : const <int>[],
     );
-    final completed = sync.completed(today);
+    final completed = sync.completed(day);
+    final elapsed = completedTimeChecklist(_events, now);
     final rows = [
-      for (final event in completedTimeChecklist(_events, now))
+      for (final event in elapsed)
         (
           id: event.id,
           time: event.time,
@@ -91,7 +106,15 @@ class PlanCompletion {
         ),
     ];
     _publish(rows);
-    browser.update(rows.any((item) => !item.done) ? _loadSites(prefs) : []);
+    final reviewedThrough = _windowsReviewedThrough ?? now;
+    final mustBlock =
+        !_windowsReviewOpen &&
+        elapsed.any(
+          (event) =>
+              !completed.contains(event.id) &&
+              !(event.checkAt ?? event.time).isAfter(reviewedThrough),
+        );
+    browser.update(mustBlock ? _loadSites(prefs) : []);
   }
 
   static void _publish(List<PlanCompletionItem> rows) {
@@ -106,9 +129,12 @@ class PlanCompletion {
       });
     } else {
       final now = DateTime.now();
-      final row = checklist.value.where((item) => item.id == id).firstOrNull;
-      if (row == null || !sameScheduleDay(row.time, now)) return;
-      await _sync?.set(completionDay(now), id, done);
+      final event = completedTimeChecklist(
+        _events,
+        now,
+      ).where((event) => event.id == id).firstOrNull;
+      if (event == null) return;
+      await _sync?.set(completionDay(event.checklistDate), id, done);
     }
     await _readChecklist();
   });

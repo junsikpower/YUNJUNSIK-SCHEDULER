@@ -13,6 +13,8 @@ class ScheduleEvent {
   final bool isDigest;
   final DateTime? planStart;
   final DateTime? checkAt;
+  final DateTime? sectionDate;
+  final DateTime? sectionUntil;
   const ScheduleEvent({
     required this.id,
     required this.time,
@@ -23,10 +25,14 @@ class ScheduleEvent {
     this.isDigest = false,
     this.planStart,
     this.checkAt,
+    this.sectionDate,
+    this.sectionUntil,
   });
 
+  DateTime get checklistDate => sectionDate ?? time;
+
   bool isChecklistItemOn(DateTime day) =>
-      title == scheduleStartTitle && sameScheduleDay(time, day);
+      title == scheduleStartTitle && sameScheduleDay(checklistDate, day);
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -38,24 +44,61 @@ class ScheduleEvent {
     'isDigest': isDigest,
     if (planStart != null) 'planStart': planStart!.millisecondsSinceEpoch,
     if (checkAt != null) 'checkAt': checkAt!.millisecondsSinceEpoch,
+    if (sectionDate != null)
+      'sectionDay': sectionDate!.toIso8601String().split('T').first,
+    if (sectionUntil != null)
+      'sectionUntil': sectionUntil!.millisecondsSinceEpoch,
   };
 }
 
 bool sameScheduleDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
 
+DateTime checklistSection(List<ScheduleEvent> events, DateTime now) {
+  final today = DateTime(now.year, now.month, now.day);
+  DateTime? overnight;
+  for (final event in events) {
+    final date = event.sectionDate;
+    if (event.title == scheduleStartTitle &&
+        date != null &&
+        date.isBefore(today) &&
+        event.sectionUntil?.isAfter(now) == true &&
+        (overnight == null || date.isAfter(overnight))) {
+      overnight = date;
+    }
+  }
+  return overnight ?? today;
+}
+
+Iterable<ScheduleEvent> retainedScheduleEvents(
+  List<ScheduleEvent> events,
+  DateTime now,
+) sync* {
+  for (final event in events) {
+    if (event.time.isAfter(now) ||
+        event.isChecklistItemOn(now) ||
+        (event.title == scheduleStartTitle &&
+            event.sectionUntil?.isAfter(now) == true)) {
+      yield event;
+    }
+  }
+}
+
 List<ScheduleEvent> completedTimeChecklist(
   List<ScheduleEvent> events,
   DateTime now, {
   ScheduleEvent? before,
-}) => [
-  for (final event in events)
-    if (event.isChecklistItemOn(now) &&
-        !(event.checkAt ?? event.time).isAfter(now) &&
-        (before == null ||
-            event.time.isBefore(before.planStart ?? before.time)))
-      event,
-];
+}) {
+  final active = checklistSection(events, now);
+  return [
+    for (final event in events)
+      if (event.isChecklistItemOn(active) &&
+          !(event.checkAt ?? event.time).isAfter(now) &&
+          (before == null ||
+              event.time.isBefore(before.planStart ?? before.time)))
+        event,
+  ];
+}
 
 // IDs depend on event identity, never on which events have already elapsed.
 int stableScheduleId(String value) {
@@ -75,15 +118,50 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
     return DateTime(date.year, date.month, date.day, t.hour, t.minute);
   }
 
-  final times = {
-    for (final plan in plans)
-      for (final block in plan.blocks)
-        if (block.startTime != null) clock(plan, block.startTime!),
-  }.toList()..sort();
-  final followingStarts = <DateTime, DateTime>{
-    for (var i = 0; i + 1 < times.length; i++)
-      if (sameScheduleDay(times[i], times[i + 1])) times[i]: times[i + 1],
+  final sectionStarts = <DateTime, Set<DateTime>>{};
+  final sectionEnds = <DateTime, DateTime>{};
+  for (final plan in plans) {
+    final date = plan.parsedDate;
+    final starts = sectionStarts.putIfAbsent(date, () => {});
+    var last = sectionEnds[date];
+    for (final block in plan.blocks) {
+      final start = block.startTime;
+      if (start != null) starts.add(clock(plan, start));
+      final terminal = block.endTime ?? start;
+      if (terminal == null) continue;
+      final time = clock(plan, terminal);
+      if (last == null || time.isAfter(last)) last = time;
+    }
+    if (last != null) sectionEnds[date] = last;
+  }
+  final followingStarts = {
+    for (final entry in sectionStarts.entries)
+      entry.key: _followingStarts(entry.value.toList()..sort()),
   };
+
+  final sectionCutoffs = <DateTime, DateTime>{};
+  for (final entry in sectionEnds.entries) {
+    final date = entry.key;
+    final last = entry.value;
+    final midnight = DateTime(date.year, date.month, date.day + 1);
+    final overnight = !last.isBefore(midnight);
+    final nextDay = overnight
+        ? DateTime(last.year, last.month, last.day)
+        : midnight;
+    final nextStarts = sectionStarts[nextDay];
+    if (nextStarts == null && !overnight) continue;
+    final nextSwitch = nextStarts == null
+        ? DateTime(last.year, last.month, last.day + 1)
+        : nextStarts.isEmpty
+        ? nextDay
+        : (nextStarts.toList()..sort()).first.subtract(
+            const Duration(hours: 1),
+          );
+    // Match the editor's section handoff and allow time for the last alarm.
+    final lastReview = last.add(const Duration(minutes: 1));
+    final cutoff = nextSwitch.isAfter(lastReview) ? nextSwitch : lastReview;
+    if (cutoff.isAfter(midnight)) sectionCutoffs[date] = cutoff;
+  }
 
   void add(
     DateTime time,
@@ -115,6 +193,8 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
         isDigest: kind == 'digest',
         planStart: planStart,
         checkAt: checkAt,
+        sectionDate: plan.parsedDate,
+        sectionUntil: sectionCutoffs[plan.parsedDate],
       ),
     );
   }
@@ -147,7 +227,7 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
           : clock(plan, block.startTime!);
       final end = block.endTime == null ? null : clock(plan, block.endTime!);
       if (start != null) {
-        final next = followingStarts[start];
+        final next = followingStarts[plan.parsedDate]?[start];
         final due = next != null && (end == null || next.isBefore(end))
             ? next
             : end;
@@ -176,6 +256,10 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
   });
   return events;
 }
+
+Map<DateTime, DateTime> _followingStarts(List<DateTime> times) => {
+  for (var i = 0; i + 1 < times.length; i++) times[i]: times[i + 1],
+};
 
 // On wake, consume the complete overdue batch but display only its latest
 // ordinary event. Digests use an independent slot and do not replace it.

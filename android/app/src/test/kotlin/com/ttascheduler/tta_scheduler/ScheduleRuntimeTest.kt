@@ -128,6 +128,33 @@ class ScheduleRuntimeTest {
         assertTrue(alarms.scheduledAlarms.isEmpty())
     }
 
+    @Test fun overnightChecklistKeepsItsSectionAndSyncKeyAcrossMidnight() {
+        fun time(day: Int, hour: Int, minute: Int = 0) =
+            LocalDateTime.of(2026, 11, day, hour, minute)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        now = time(29, 23, 59)
+        val handoff = time(30, 8)
+        fun event(id: Int, start: Long, due: Long, date: String, until: Long = 0) =
+            JSONObject().put("id", id).put("title", "지금 할 계획").put("time", start)
+                .put("checkAt", due).put("sectionDay", date).put("sectionUntil", until)
+        val raw = JSONArray()
+            .put(event(1, time(29, 22), time(29, 23), "2026-11-29", handoff))
+            .put(event(2, time(29, 23), time(30, 1), "2026-11-29", handoff))
+            .put(event(3, time(30, 9), time(30, 10), "2026-11-30"))
+        ScheduleRuntime.replace(app, raw.toString(), 1)
+        FocusRuntime.setCompleted(app, 1, true)
+        now = time(30, 0, 30)
+        assertEquals(listOf(true), FocusRuntime.checklist(app).map { it["done"] })
+        now = time(30, 1)
+        assertEquals(listOf(true, false), FocusRuntime.checklist(app).map { it["done"] })
+        FocusRuntime.setCompleted(app, 2, true)
+        assertEquals(setOf(1, 2), FocusCompletionSync.completed(app, "2026-11-29"))
+        now = handoff
+        assertTrue(FocusRuntime.checklist(app).isEmpty())
+        now = time(30, 10)
+        assertEquals(listOf(3), FocusRuntime.checklist(app).map { it["id"] })
+    }
+
     @Test fun endAlarmIncludesThePlanThatJustBecameCheckable() {
         now = LocalDateTime.of(2026, 11, 29, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val start = now - 60_000L

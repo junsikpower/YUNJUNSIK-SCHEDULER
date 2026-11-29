@@ -59,10 +59,13 @@ class NotificationService {
   static DateTime? _fallbackAt, _lastFallbackAttempt, _lastChecklistRefresh;
   static bool _runningFallback = false;
   static final _popupEvent = ValueNotifier<ScheduleEvent?>(null);
+  static DialogRoute<void>? _popupRoute;
+  static Timer? _popupTimeout;
   @visibleForTesting
   static void resetForTesting(DateTime checkpoint) {
     _ticker?.cancel();
     _ticker = null;
+    _popupTimeout?.cancel();
     _checkpoint = checkpoint;
     _queue = Future.value();
     _pumping = false;
@@ -97,6 +100,7 @@ class NotificationService {
         ? DateTime.now()
         : DateTime.fromMillisecondsSinceEpoch(stamp);
     if (Platform.isWindows) {
+      PlanCompletion.advanceWindowsReview(_checkpoint!);
       await PlanCompletion.startWindows();
       await localNotifier.setup(
         appName: '윤준식 스케줄러',
@@ -210,8 +214,7 @@ class NotificationService {
     _refreshing = true;
     try {
       await onReconcile?.call();
-      await refreshCompletion();
-      await _pump();
+      await _pump(forceRefresh: true);
     } catch (e) {
       _log('복귀 동기화 대기: $e');
     } finally {
@@ -259,13 +262,10 @@ class NotificationService {
             final result = await channel
                 .invokeMapMethod<String, dynamic>('replaceAlarms', {
                   'events': jsonEncode(
-                    events
-                        .where(
-                          (e) =>
-                              e.time.isAfter(now) || e.isChecklistItemOn(now),
-                        )
-                        .map((e) => e.toJson())
-                        .toList(),
+                    retainedScheduleEvents(
+                      events,
+                      now,
+                    ).map((e) => e.toJson()).toList(),
                   ),
                   'revision': revision,
                   'weeklyFallbackAt': fallbackAt?.millisecondsSinceEpoch ?? 0,
@@ -273,29 +273,31 @@ class NotificationService {
                 });
             _success = (result?['scheduled'] as num?)?.toInt() ?? 0;
           }
-          await refreshCompletion(events);
-          await _pump();
+          await _pump(updatedEvents: events);
           await refreshDiagnostics();
         });
     _queue = operation;
     return operation;
   }
 
-  static Future<void> _pump() async {
-    if (_pumping) return;
+  static Future<void> _pump({
+    bool forceRefresh = false,
+    List<ScheduleEvent>? updatedEvents,
+  }) async {
+    if (_pumping) {
+      if (forceRefresh || updatedEvents != null) {
+        await refreshCompletion(updatedEvents);
+      }
+      return;
+    }
     _pumping = true;
     try {
       final now = DateTime.now();
-      if (_initialized &&
-          (_lastChecklistRefresh == null ||
-              now.difference(_lastChecklistRefresh!).abs() >=
-                  Duration(seconds: Platform.isWindows ? 1 : 5))) {
-        await refreshCompletion();
-      }
       _runDueFallback(now);
-      if (_events.isEmpty) return;
       final after = _checkpoint ?? now;
-      if (now.difference(after).inMinutes > 2 && !_refreshing) {
+      if (_events.isNotEmpty &&
+          now.difference(after).inMinutes > 2 &&
+          !_refreshing) {
         // Reconciliation queues scheduleAlarms itself. Awaiting it from a
         // schedule queue operation creates a Future dependency cycle.
         // Start it outside that operation's awaited chain instead.
@@ -307,8 +309,23 @@ class NotificationService {
         after,
         now,
       );
-      _checkpoint = now;
-      if (due.isNotEmpty || now.difference(after).inSeconds >= 30) {
+      if (_events.isNotEmpty) _checkpoint = now;
+      if (!Platform.isAndroid) {
+        for (final event in due) {
+          _showInAppPopup(event);
+        }
+      }
+      if (Platform.isWindows) PlanCompletion.advanceWindowsReview(now);
+      if (_initialized &&
+          (forceRefresh ||
+              updatedEvents != null ||
+              _lastChecklistRefresh == null ||
+              now.difference(_lastChecklistRefresh!).abs() >=
+                  Duration(seconds: Platform.isWindows ? 1 : 5))) {
+        await refreshCompletion(updatedEvents);
+      }
+      if (_events.isNotEmpty &&
+          (due.isNotEmpty || now.difference(after).inSeconds >= 30)) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setInt(
           'tta_delivery_checkpoint',
@@ -316,9 +333,6 @@ class NotificationService {
         );
       }
       for (final event in due) {
-        // Native AlarmManager owns Android presentation, including foreground.
-        if (Platform.isAndroid) continue;
-        _showInAppPopup(event);
         if (Platform.isWindows) {
           final notification = LocalNotification(
             identifier: event.isDigest ? 'tta-digest' : 'tta-current',
@@ -413,19 +427,26 @@ class NotificationService {
 
   static void _showInAppPopup(ScheduleEvent event) {
     final context = scheduleNavigatorKey.currentContext;
-    if (!event.isDigest && context != null) {
-      final alreadyShown = _popupEvent.value != null;
+    final navigator = scheduleNavigatorKey.currentState;
+    if (!event.isDigest && context != null && navigator != null) {
+      if (Platform.isWindows) PlanCompletion.setWindowsReviewOpen(true);
       _popupEvent.value = event;
-      if (alreadyShown) return;
+      final existing = _popupRoute;
+      if (existing != null && existing.isActive) {
+        _resetPopupTimeout(existing);
+        return;
+      }
       if (Platform.isWindows) unawaited(windowManager.show());
-      unawaited(
-        showDialog<void>(
-          context: context,
-          builder: (context) => ValueListenableBuilder(
-            valueListenable: _popupEvent,
-            builder: (context, current, _) {
-              if (current == null) return const SizedBox.shrink();
-              return AlertDialog(
+      final route = DialogRoute<void>(
+        context: context,
+        builder: (context) => ValueListenableBuilder(
+          valueListenable: _popupEvent,
+          builder: (context, current, _) {
+            if (current == null) return const SizedBox.shrink();
+            return Listener(
+              onPointerDown: (_) => _resetPopupTimeout(_popupRoute),
+              onPointerSignal: (_) => _resetPopupTimeout(_popupRoute),
+              child: AlertDialog(
                 title: Text(current.title),
                 scrollable: true,
                 content: Column(
@@ -433,7 +454,11 @@ class NotificationService {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(current.body),
-                    PlanChecklist(before: current.planStart ?? current.time),
+                    PlanChecklist(
+                      before: current.title == '계획 종료'
+                          ? current.time.add(const Duration(milliseconds: 1))
+                          : current.planStart ?? current.time,
+                    ),
                   ],
                 ),
                 actions: [
@@ -453,10 +478,34 @@ class NotificationService {
                     child: const Text('계획 수정'),
                   ),
                 ],
-              );
-            },
-          ),
-        ).whenComplete(() => _popupEvent.value = null),
+              ),
+            );
+          },
+        ),
+      );
+      _popupRoute = route;
+      final focus = FocusManager.instance;
+      KeyEventResult recordInteraction(KeyEvent event) {
+        if (route.isCurrent) _resetPopupTimeout(route);
+        return KeyEventResult.ignored;
+      }
+
+      if (Platform.isWindows) focus.addEarlyKeyEventHandler(recordInteraction);
+      unawaited(navigator.push(route));
+      _resetPopupTimeout(route);
+      unawaited(
+        route.completed.then((_) {
+          if (Platform.isWindows) {
+            focus.removeEarlyKeyEventHandler(recordInteraction);
+          }
+          if (_popupRoute != route) return;
+          _popupTimeout?.cancel();
+          _popupRoute = null;
+          _popupEvent.value = null;
+          if (!Platform.isWindows) return;
+          PlanCompletion.setWindowsReviewOpen(false);
+          unawaited(_pump(forceRefresh: true));
+        }),
       );
       return;
     }
@@ -478,8 +527,17 @@ class NotificationService {
     );
   }
 
+  static void _resetPopupTimeout(DialogRoute<void>? route) {
+    if (!Platform.isWindows || route == null) return;
+    _popupTimeout?.cancel();
+    _popupTimeout = Timer(const Duration(minutes: 1), () {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
   static void dispose() {
     _ticker?.cancel();
+    _popupTimeout?.cancel();
     if (Platform.isWindows) {
       unawaited(PlanCompletion.browser.stop());
       unawaited(PlanCompletion.stopWindows());

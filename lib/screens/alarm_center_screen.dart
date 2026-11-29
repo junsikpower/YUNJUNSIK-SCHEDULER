@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,7 +15,8 @@ import '../widgets/site_focus_dialog.dart';
 /// - 시스템이 자동으로 예약한 오늘의 알람 목록을 확인하는 화면
 /// - 에디터 텍스트를 파싱하여 시작 시간/종료 시간 기준으로 알람 생성
 class AlarmCenterScreen extends StatefulWidget {
-  const AlarmCenterScreen({super.key});
+  final DateTime Function()? clock;
+  const AlarmCenterScreen({super.key, this.clock});
 
   @override
   State<AlarmCenterScreen> createState() => _AlarmCenterScreenState();
@@ -34,8 +36,41 @@ class _AlarmItem {
   });
 }
 
-class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
+class _AlarmCenterScreenState extends State<AlarmCenterScreen>
+    with WidgetsBindingObserver {
   final Map<int, bool> _alarmEnabled = {};
+  late final Timer _clockTimer;
+  String? _scheduleText;
+  List<ScheduleEvent> _events = [];
+  DateTime? _nextAlarm, _lastRender;
+
+  DateTime get _now => widget.clock?.call() ?? DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final now = _now;
+      final next = _nextAlarm;
+      if ((next != null && !now.isBefore(next)) ||
+          (_lastRender?.isAfter(now) ?? false)) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _clockTimer.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -69,14 +104,15 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
           final mainText = data['text'] as String? ?? '';
           final archives = FirestoreService.safeParseArchives(data['archives']);
 
-          // 1. 알람 렌더링용 텍스트 합치기모두 합쳐서 알림 생성
-          final combinedTextBuffer = StringBuffer(mainText);
-          for (final archive in archives) {
-            combinedTextBuffer.writeln('\n\n${archive['content']}');
+          final combined = [
+            mainText,
+            ...archives.map((archive) => archive['content'] ?? ''),
+          ].join('\n\n');
+          if (_scheduleText != combined) {
+            _scheduleText = combined;
+            _events = buildScheduleEvents(ScheduleParser.parse(combined));
           }
-
-          final dayPlans = ScheduleParser.parse(combinedTextBuffer.toString());
-          final alarms = _buildAlarmItems(dayPlans);
+          final alarms = _buildAlarmItems(_now);
           _syncEnabledState(alarms);
 
           final header = [
@@ -180,10 +216,11 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen> {
     );
   }
 
-  List<_AlarmItem> _buildAlarmItems(List<DayPlan> dayPlans) {
-    final now = DateTime.now();
-    return buildScheduleEvents(dayPlans)
-        .where((e) => e.time.isAfter(now))
+  List<_AlarmItem> _buildAlarmItems(DateTime now) {
+    _lastRender = now;
+    final upcoming = _events.where((e) => e.time.isAfter(now));
+    _nextAlarm = upcoming.firstOrNull?.time;
+    return upcoming
         .map(
           (e) => _AlarmItem(
             id: e.id,
