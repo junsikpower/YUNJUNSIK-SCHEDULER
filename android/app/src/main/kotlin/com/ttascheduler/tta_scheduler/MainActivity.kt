@@ -4,6 +4,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -11,9 +12,13 @@ import org.json.JSONObject
 
 class MainActivity : FlutterActivity() {
     private var bridge: MethodChannel? = null
+    private val completionChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        bridge?.invokeMethod("planCompletionChanged", null)
+    }
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         bridge = MethodChannel(engine.dartExecutor.binaryMessenger, "tta/scheduler")
+        FocusCompletionSync.prefs(this).registerOnSharedPreferenceChangeListener(completionChanged)
         bridge!!.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -71,7 +76,13 @@ class MainActivity : FlutterActivity() {
     }
     override fun onResume() {
         super.onResume()
+        FocusCompletionSync.start(this)
         ScheduleRuntime.startMonitor(this)
         bridge?.invokeMethod("resumed", null)
+    }
+    override fun onDestroy() {
+        FocusCompletionSync.prefs(this).unregisterOnSharedPreferenceChangeListener(completionChanged)
+        bridge = null
+        super.onDestroy()
     }
 }

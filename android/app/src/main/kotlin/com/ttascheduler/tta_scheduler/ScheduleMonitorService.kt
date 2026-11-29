@@ -47,6 +47,7 @@ class ScheduleMonitorService : Service() {
         }
         if (!ScheduleRuntime.monitorRunning) {
             ScheduleRuntime.monitorRunning = true
+            FocusCompletionSync.start(this)
             checkpoint = System.currentTimeMillis()
             listen()
             handler.post(tick)

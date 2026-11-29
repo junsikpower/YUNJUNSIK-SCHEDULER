@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'browser_focus_bridge.dart';
+import 'completion_sync.dart';
+import 'firestore_service.dart';
 import 'schedule_events.dart';
 
 typedef PlanCompletionItem = ({int id, DateTime time, String label, bool done});
@@ -18,14 +21,27 @@ class PlanCompletion {
   static const _windowsChecks = 'tta_completed_plans';
 
   static List<ScheduleEvent> _events = [];
-  static String? _day;
-  static final _completed = <int>{};
+  static CompletionSync? _sync;
   static Future<void> _pending = Future.value();
 
   static Future<void> _enqueue(Future<void> Function() run) {
     final operation = _pending.catchError((Object _) {}).then((_) => run());
     _pending = operation;
     return operation;
+  }
+
+  static Future<void> startWindows() async {
+    _sync ??= CompletionSync(
+      await SharedPreferences.getInstance(),
+      FirestoreService.scheduleEntries,
+      onChanged: () => unawaited(refresh().catchError((Object _) {})),
+    );
+  }
+
+  static Future<void> stopWindows() async {
+    final sync = _sync;
+    _sync = null;
+    await sync?.close();
   }
 
   static Future<void> refresh([List<ScheduleEvent>? events]) =>
@@ -50,30 +66,32 @@ class PlanCompletion {
       ]);
       return;
     }
+    if (!Platform.isWindows) return;
     final now = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
-    final today = '${now.year}-${now.month}-${now.day}';
-    if (_day != today) {
-      _day = today;
-      final cache = prefs.getStringList(_windowsChecks) ?? [];
-      _completed.clear();
-      if (cache.firstOrNull == today) {
-        _completed.addAll(cache.skip(1).map(int.tryParse).whereType<int>());
-      }
-    }
+    final today = completionDay(now);
+    final legacyDay = '${now.year}-${now.month}-${now.day}';
+    final cache = prefs.getStringList(_windowsChecks) ?? [];
+    final sync = _sync;
+    if (sync == null) return;
+    await sync.activate(
+      today,
+      cache.firstOrNull == legacyDay
+          ? cache.skip(1).map(int.tryParse).whereType<int>()
+          : const <int>[],
+    );
+    final completed = sync.completed(today);
     final rows = [
       for (final event in completedTimeChecklist(_events, now))
         (
           id: event.id,
           time: event.time,
           label: event.body,
-          done: _completed.contains(event.id),
+          done: completed.contains(event.id),
         ),
     ];
     _publish(rows);
-    if (Platform.isWindows) {
-      browser.update(rows.any((item) => !item.done) ? _loadSites(prefs) : []);
-    }
+    browser.update(rows.any((item) => !item.done) ? _loadSites(prefs) : []);
   }
 
   static void _publish(List<PlanCompletionItem> rows) {
@@ -87,25 +105,10 @@ class PlanCompletion {
         'done': done,
       });
     } else {
+      final now = DateTime.now();
       final row = checklist.value.where((item) => item.id == id).firstOrNull;
-      if (row == null || !sameScheduleDay(row.time, DateTime.now())) return;
-      if (done) {
-        _completed.add(id);
-      } else {
-        _completed.remove(id);
-      }
-      final prefs = await SharedPreferences.getInstance();
-      if (!await prefs.setStringList(_windowsChecks, [
-        _day!,
-        ..._completed.map((e) => '$e'),
-      ])) {
-        if (done) {
-          _completed.remove(id);
-        } else {
-          _completed.add(id);
-        }
-        throw StateError('완료 기록을 저장할 수 없어요.');
-      }
+      if (row == null || !sameScheduleDay(row.time, now)) return;
+      await _sync?.set(completionDay(now), id, done);
     }
     await _readChecklist();
   });

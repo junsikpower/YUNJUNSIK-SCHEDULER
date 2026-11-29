@@ -28,17 +28,14 @@ object FocusRuntime {
     private fun checks(context: Context, before: Long? = null): List<Check> {
         val now = ScheduleRuntime.clock()
         val today = day(now)
-        val store = prefs(context)
-        val done = if (store.getString("day", null) == today.toString()) {
-            store.getStringSet("completed", emptySet()).orEmpty()
-        } else emptySet()
+        val done = FocusCompletionSync.completed(context, today.toString())
         return ScheduleRuntime.events(context).mapNotNull { event ->
             if (event.optString("title") != "지금 할 계획") return@mapNotNull null
             val time = event.getLong("time")
             if (time > now || day(time) != today || (before != null && time >= before) ||
                 event.optLong("checkAt", time) > now) return@mapNotNull null
             val id = event.getInt("id")
-            Check(id, time, event.optString("body"), id.toString() in done)
+            Check(id, time, event.optString("body"), id in done)
         }.sortedBy { it.time }
     }
 
@@ -53,13 +50,11 @@ object FocusRuntime {
 
     @Synchronized fun setCompleted(context: Context, id: Int, done: Boolean) {
         if (checks(context).none { it.id == id }) return
-        val today = day(ScheduleRuntime.clock()).toString()
-        val store = prefs(context)
-        val values = if (store.getString("day", null) == today) {
-            store.getStringSet("completed", emptySet()).orEmpty().toMutableSet()
-        } else mutableSetOf()
-        if (done) values.add(id.toString()) else values.remove(id.toString())
-        check(store.edit().putString("day", today).putStringSet("completed", values).commit())
+        FocusCompletionSync.set(context, FocusCompletionSync.today(ScheduleRuntime.clock()), id, done)
+        cancelBlockNoticeIfDone(context)
+    }
+
+    fun cancelBlockNoticeIfDone(context: Context) {
         if (checks(context).all { it.done }) context.getSystemService(NotificationManager::class.java).cancel(NOTICE)
     }
 

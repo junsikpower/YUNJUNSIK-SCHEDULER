@@ -32,6 +32,7 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         connected = true
+        FocusCompletionSync.start(this)
         scheduleRefresh()
     }
 

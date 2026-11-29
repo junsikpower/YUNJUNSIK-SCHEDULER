@@ -36,6 +36,9 @@ class FirestoreService {
   static const String _userId = 'user_default';
   static const String _localKey = 'tta_draft_text'; // 로컬 임시저장 키
 
+  static CollectionReference<Map<String, dynamic>> get scheduleEntries =>
+      _db.collection('schedules').doc(_userId).collection('entries');
+
   // ─── 텍스트 전체를 Firestore에 저장 ───────────────────────────────
   // docId: 날짜 문자열 (예: "2026-04-11") 또는 커스텀 ID
   static Future<int> saveScheduleText({

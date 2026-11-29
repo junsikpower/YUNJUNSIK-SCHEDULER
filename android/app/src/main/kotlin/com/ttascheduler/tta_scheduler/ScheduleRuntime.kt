@@ -269,6 +269,22 @@ private fun card(c: Context, event: JSONObject, close: () -> Unit, edit: () -> U
         addView(TextView(c).apply { text = event.optString("body"); textSize = 17f; maxLines = 8; setTextColor(Color.rgb(37, 53, 73)) })
         val previous = FocusRuntime.checklistForAlarm(c, event)
         if (previous.isNotEmpty()) {
+            val boxes = mutableMapOf<Int, CheckBox>()
+            val completionPrefs = FocusCompletionSync.prefs(c)
+            val updateChecks = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                for (item in FocusRuntime.checklistForAlarm(c, event)) {
+                    boxes[item.getValue("id") as Int]?.isChecked = item.getValue("done") as Boolean
+                }
+            }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    completionPrefs.registerOnSharedPreferenceChangeListener(updateChecks)
+                    updateChecks.onSharedPreferenceChanged(completionPrefs, null)
+                }
+                override fun onViewDetachedFromWindow(view: View) {
+                    completionPrefs.unregisterOnSharedPreferenceChangeListener(updateChecks)
+                }
+            })
             addView(TextView(c).apply {
                 text = "오늘의 지난 계획"; textSize = 14f
                 setTextColor(Color.rgb(45, 105, 178)); setPadding(0, dp(12), 0, 0)
@@ -279,13 +295,15 @@ private fun card(c: Context, event: JSONObject, close: () -> Unit, edit: () -> U
                 addView(LinearLayout(c).apply {
                     orientation = LinearLayout.VERTICAL
                     previous.forEach { item ->
+                        val id = item.getValue("id") as Int
                         addView(CheckBox(c).apply {
+                            boxes[id] = this
                             text = item.getValue("label") as String
                             isChecked = item.getValue("done") as Boolean
                             minHeight = dp(48)
                             setTextColor(Color.rgb(37, 53, 73))
                             setOnClickListener {
-                                try { FocusRuntime.setCompleted(c, item.getValue("id") as Int, isChecked) }
+                                try { FocusRuntime.setCompleted(c, id, isChecked) }
                                 catch (_: IllegalStateException) {
                                     isChecked = !isChecked
                                     Toast.makeText(c, "완료 기록을 저장할 수 없어요.", Toast.LENGTH_SHORT).show()

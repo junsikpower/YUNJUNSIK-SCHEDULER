@@ -97,6 +97,7 @@ class NotificationService {
         ? DateTime.now()
         : DateTime.fromMillisecondsSinceEpoch(stamp);
     if (Platform.isWindows) {
+      await PlanCompletion.startWindows();
       await localNotifier.setup(
         appName: '윤준식 스케줄러',
         shortcutPolicy: ShortcutPolicy.requireCreate,
@@ -142,6 +143,9 @@ class NotificationService {
       }
       if (call.method == 'resumed') {
         await reconcile();
+      }
+      if (call.method == 'planCompletionChanged') {
+        await refreshCompletion();
       }
       if (call.method == 'openAlarmCenter') {
         _openAlarmCenter();
@@ -476,6 +480,9 @@ class NotificationService {
 
   static void dispose() {
     _ticker?.cancel();
-    if (Platform.isWindows) unawaited(PlanCompletion.browser.stop());
+    if (Platform.isWindows) {
+      unawaited(PlanCompletion.browser.stop());
+      unawaited(PlanCompletion.stopWindows());
+    }
   }
 }

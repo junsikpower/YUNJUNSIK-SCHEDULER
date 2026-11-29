@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,7 +29,16 @@ import java.time.ZoneId
 @Config(sdk = [28], application = Application::class)
 @Suppress("DEPRECATION")
 class FocusAccessibilityServiceTest {
-    @After fun restoreClock() { ScheduleRuntime.clock = System::currentTimeMillis }
+    @Before fun disableNetwork() {
+        FocusCompletionSync.allowNetwork = false
+        FocusCompletionSync.clearForTests()
+    }
+
+    @After fun restoreClock() {
+        ScheduleRuntime.clock = System::currentTimeMillis
+        FocusCompletionSync.clearForTests()
+        FocusCompletionSync.allowNetwork = true
+    }
 
     @Test fun checksTheFocusedWindowAndRemovesTheBlockAfterCompletion() {
         val app = RuntimeEnvironment.getApplication()
@@ -63,10 +73,14 @@ class FocusAccessibilityServiceTest {
             refresh(video())
             assertEquals(1, manager.views.size)
 
-            FocusRuntime.setCompleted(app, 1, true)
+            val desktop = "a".repeat(32)
+            FocusCompletionSync.applySnapshot(app, FocusCompletionSync.today(now), mapOf("p1_$desktop" to "$now:1"))
             accessibility.setWindows(listOf(video()))
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
             assertEquals(0, manager.views.size)
+            FocusCompletionSync.applySnapshot(app, FocusCompletionSync.today(now), mapOf("p1_$desktop" to "${now + 1}:0"))
+            refresh(video())
+            assertEquals(1, manager.views.size)
         } finally {
             controller.destroy()
         }

@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tta_scheduler/engine/browser_focus_bridge.dart';
+import 'package:tta_scheduler/engine/completion_sync.dart';
+import 'package:tta_scheduler/engine/firestore_service.dart';
 import 'package:tta_scheduler/engine/plan_completion.dart';
 import 'package:tta_scheduler/engine/schedule_events.dart';
 
@@ -55,9 +58,15 @@ void main() {
     },
   );
   test(
-    'marking the last due plan complete releases the Windows sites',
+    'local and remote checks update the Windows site block',
     () async {
       SharedPreferences.setMockInitialValues({});
+      FirestoreService.useDatabaseForTests(FakeFirebaseFirestore());
+      await PlanCompletion.startWindows();
+      addTearDown(() async {
+        await PlanCompletion.stopWindows();
+        FirestoreService.useDatabaseForTests(null);
+      });
       final bridge = PlanCompletion.browser;
       await bridge.start(listenPort: 0, openAlarmCenter: () {});
       addTearDown(bridge.stop);
@@ -90,6 +99,22 @@ void main() {
       final states = StreamIterator(socket);
       addTearDown(states.cancel);
       expect(await states.moveNext(), isTrue);
+      expect(jsonDecode(states.current)['sites'], isNotEmpty);
+      final remote = FirestoreService.scheduleEntries.doc(
+        completionDocument(completionDay(now)),
+      );
+      final phoneField = 'p12_${List.filled(32, 'f').join()}';
+      await remote.set({phoneField: '1:1'});
+      expect(
+        await states.moveNext().timeout(const Duration(seconds: 2)),
+        isTrue,
+      );
+      expect(jsonDecode(states.current)['sites'], isEmpty);
+      await remote.set({phoneField: '2:0'});
+      expect(
+        await states.moveNext().timeout(const Duration(seconds: 2)),
+        isTrue,
+      );
       expect(jsonDecode(states.current)['sites'], isNotEmpty);
       await PlanCompletion.setCompleted(12, true);
       expect(PlanCompletion.checklist.value.single.done, isTrue);

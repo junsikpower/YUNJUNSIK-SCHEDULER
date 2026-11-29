@@ -28,6 +28,8 @@ class ScheduleRuntimeTest {
     }.toString()
 
     @Before fun setup() {
+        FocusCompletionSync.allowNetwork = false
+        FocusCompletionSync.clearForTests()
         app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("tta_native_v2", Context.MODE_PRIVATE).edit().clear().commit()
         ScheduleRuntime.monitorRunning = false
@@ -35,7 +37,11 @@ class ScheduleRuntimeTest {
         ScheduleRuntime.clock = { now }
     }
 
-    @After fun cleanup() { ScheduleRuntime.clock = System::currentTimeMillis }
+    @After fun cleanup() {
+        ScheduleRuntime.clock = System::currentTimeMillis
+        FocusCompletionSync.clearForTests()
+        FocusCompletionSync.allowNetwork = true
+    }
 
     @Test fun olderAsyncResponsePreservesNewerReservationsAndRevision() {
         ScheduleRuntime.replace(app, events(3, now), 12)
