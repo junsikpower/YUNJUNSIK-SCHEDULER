@@ -36,8 +36,10 @@ void main() {
           ),
         );
       }
+      // Load the active SDK's glyphs in portable/isolated test builds too.
+      final sdk = Platform.environment['FLUTTER_ROOT'] ?? r'C:\flutter';
       final icons = File(
-        r'C:\flutter\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf',
+        '$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
       );
       if (icons.existsSync()) {
         await (FontLoader('MaterialIcons')..addFont(

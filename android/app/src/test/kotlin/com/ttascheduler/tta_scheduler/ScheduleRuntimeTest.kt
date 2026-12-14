@@ -32,6 +32,7 @@ class ScheduleRuntimeTest {
         FocusCompletionSync.clearForTests()
         app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("tta_native_v2", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("tta_focus", Context.MODE_PRIVATE).edit().clear().commit()
         ScheduleRuntime.monitorRunning = false
         ScheduleRuntime.monitorConnected = false
         ScheduleRuntime.clock = { now }
@@ -49,6 +50,54 @@ class ScheduleRuntimeTest {
         assertEquals(true, result["ignored"])
         assertEquals(3, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
         assertEquals(12, (ScheduleRuntime.status(app)["appliedRevision"] as Long).toInt())
+    }
+
+    @Test fun pauseSurvivesMidnightAndRestoresBlockingBeforeNextSession() {
+        val zone = ZoneId.systemDefault()
+        fun at(day: Int, hour: Int, minute: Int) =
+            LocalDateTime.of(2027, 1, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
+        val client = "test.example.distraction"
+        app.getSharedPreferences("tta_focus", Context.MODE_PRIVATE).edit()
+            .putStringSet("apps", setOf(client)).commit()
+        now = at(1, 23, 55)
+        fun row(id: Int, day: Int, hour: Int) = JSONObject()
+            .put("id", id).put("time", at(day, hour, 0))
+            .put("title", "지금 할 계획").put("body", "테스트 계획")
+            .put("sectionDay", "2027-01-0" + day)
+            .put("checkAt", at(day, hour, 1)).put("sectionEnd", at(day, hour, 1))
+        ScheduleRuntime.replace(app, JSONArray().put(row(1, 1, 22))
+            .put(row(2, 2, 9)).toString(), 1)
+        assertTrue(FocusRuntime.mustBlock(app, client))
+        assertEquals(1, FocusRuntime.emergencyPause(app, start = true)["remaining"])
+        now = at(2, 0, 5)
+        assertFalse(FocusRuntime.mustBlock(app, client))
+        assertEquals(1, FocusRuntime.emergencyPause(app)["remaining"])
+        now = at(2, 0, 15)
+        assertTrue(FocusRuntime.mustBlock(app, client))
+        assertEquals(0, FocusRuntime.emergencyPause(app, start = true)["remaining"])
+        now = at(2, 0, 35)
+        assertTrue(FocusRuntime.mustBlock(app, client))
+        assertEquals(0, FocusRuntime.emergencyPause(app)["remaining"])
+        now = at(2, 9, 0)
+        assertEquals(2, FocusRuntime.emergencyPause(app)["remaining"])
+    }
+
+    @Test fun rapidSavedEditsReplaceOldReservationsOnlyOnce() {
+        val original = now + 90 * 60_000
+        val first = now + 30 * 60_000
+        val latest = now + 45 * 60_000
+        val tomorrow = original + 24 * 60 * 60_000
+        fun plan(id: Int, time: Long) = JSONArray().put(JSONObject()
+            .put("id", id).put("time", time).put("title", "지금 할 계획"))
+            .put(JSONObject().put("id", 90).put("time", tomorrow).put("title", "지금 할 계획"))
+            .toString()
+        ScheduleRuntime.replace(app, plan(1, original), 1)
+        ScheduleRuntime.replace(app, plan(2, first), 2)
+        ScheduleRuntime.replace(app, plan(3, latest), 3)
+        assertEquals(true, ScheduleRuntime.replace(app, plan(2, first), 2)["ignored"])
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+        assertEquals(listOf(latest, tomorrow), alarms.map { it.triggerAtTime }.sorted())
+        assertEquals(listOf(3, 90), ScheduleRuntime.events(app).map { it.getInt("id") })
     }
 
     @Test fun deliveringAlarmRefillsThe400ReservationWindow() {
@@ -94,7 +143,7 @@ class ScheduleRuntimeTest {
         assertEquals(2, prefs.getInt("shownGeneralId", -1))
     }
 
-    @Test fun previousPlanControlsOnlySelectedAppsAndResetsOnTheNextDay() {
+    @Test fun ordinaryReviewUnlocksButLastReviewAndMidnightKeepSelectedAppsBlocked() {
         now = LocalDateTime.of(2026, 11, 29, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val selected = "com.example.selected"
         app.getSharedPreferences("tta_focus", Context.MODE_PRIVATE).edit().putStringSet("apps", setOf(selected)).commit()
@@ -106,15 +155,65 @@ class ScheduleRuntimeTest {
         assertEquals(listOf(1), FocusRuntime.checklist(app, now).map { it["id"] })
         assertTrue(FocusRuntime.mustBlock(app, selected))
         assertFalse(FocusRuntime.mustBlock(app, "com.example.allowed"))
-        FocusRuntime.setCompleted(app, 1, true)
+        FocusRuntime.setCompleted(app, 1, true, raw.getJSONObject(1))
         assertFalse(FocusRuntime.mustBlock(app, selected))
         now += 60_000L
         assertTrue(FocusRuntime.mustBlock(app, selected))
-        FocusRuntime.setCompleted(app, 2, true)
-        assertFalse(FocusRuntime.mustBlock(app, selected))
+        FocusRuntime.setCompleted(app, 2, true, JSONObject().put("time", now).put("title", "계획 종료"))
+        assertTrue(FocusRuntime.checklist(app).all { it["done"] == true })
+        assertTrue(FocusRuntime.mustBlock(app, selected))
         now += 24 * 60 * 60 * 1000L
         assertTrue(FocusRuntime.checklist(app).isEmpty())
-        assertFalse(FocusRuntime.mustBlock(app, selected))
+        assertTrue(FocusRuntime.mustBlock(app, selected))
+    }
+
+    @Test fun editsWaitForAnActualStartAndTheNightSurvivesEmptySyncedDays() {
+        now = LocalDateTime.of(2026, 11, 25, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val a = "com.example.video"
+        val b = "com.example.game"
+        val prefs = app.getSharedPreferences("tta_focus", Context.MODE_PRIVATE)
+        prefs.edit().putStringSet("apps", setOf(a, b, app.packageName, "com.android.settings", "com.android.systemui")).commit()
+        fun start(id: Int, at: Long, end: Long) = JSONObject().put("id", id).put("time", at)
+            .put("title", "지금 할 계획").put("checkAt", end)
+        val raw = JSONArray().put(start(1, now - 120000L, now - 60000L))
+            .put(start(2, now - 60000L, now + 60000L)).put(start(3, now + 60000L, now + 120000L))
+        ScheduleRuntime.replace(app, raw.toString(), 1)
+        FocusRuntime.setApps(app, listOf(b))
+        assertEquals(setOf(b), prefs.getStringSet("apps", emptySet()))
+        assertTrue(FocusRuntime.mustBlock(app, a))
+        assertTrue(FocusRuntime.mustBlock(app, b))
+        assertFalse(FocusRuntime.mustBlock(app, app.packageName))
+        assertFalse(FocusRuntime.mustBlock(app, "com.android.settings"))
+        assertFalse(FocusRuntime.mustBlock(app, "com.android.systemui"))
+        raw.getJSONObject(1).put("body", "편집한 계획").put("id", 99)
+        ScheduleRuntime.replace(app, raw.toString(), 2)
+        assertTrue(FocusRuntime.mustBlock(app, a))
+        now += 60000L
+        assertFalse(FocusRuntime.mustBlock(app, a))
+        assertTrue(FocusRuntime.mustBlock(app, b))
+        now += 60000L
+        // Replacement may be the first callback after wake: latch BEFORE clearing.
+        ScheduleRuntime.replace(app, "[]", 3)
+        FocusRuntime.setApps(app, emptyList())
+        now += 3 * 24 * 60 * 60 * 1000L
+        assertTrue(FocusRuntime.mustBlock(app, b))
+        assertFalse(FocusRuntime.mustBlock(app, a))
+        val next = now + 30 * 60 * 1000L + 1
+        val copy = JSONArray().put(start(4, next, next + 3600000L))
+        ScheduleRuntime.replace(app, copy.toString(), 4)
+        assertTrue(FocusRuntime.mustBlock(app, b))
+        now++
+        assertFalse(FocusRuntime.mustBlock(app, b))
+        assertTrue(prefs.contains("appsBeforeNextPlan"))
+        ScheduleRuntime.replace(app, "[]", 5)
+        assertTrue(FocusRuntime.mustBlock(app, b))
+        ScheduleRuntime.replace(app, copy.toString(), 6)
+        assertFalse(FocusRuntime.mustBlock(app, b))
+        now = next
+        FocusRuntime.observeSchedule(app, ScheduleRuntime.events(app))
+        assertFalse(prefs.contains("appsBeforeNextPlan"))
+        now += 3600000L
+        assertFalse(FocusRuntime.mustBlock(app, b))
     }
 
     @Test fun fallbackReservationIsRemovedWhenTheNextPlanIsSaved() {
@@ -142,12 +241,12 @@ class ScheduleRuntimeTest {
             .put(event(2, time(29, 23), time(30, 1), "2026-11-29", handoff))
             .put(event(3, time(30, 9), time(30, 10), "2026-11-30"))
         ScheduleRuntime.replace(app, raw.toString(), 1)
-        FocusRuntime.setCompleted(app, 1, true)
+        FocusRuntime.setCompleted(app, 1, true, raw.getJSONObject(1))
         now = time(30, 0, 30)
         assertEquals(listOf(true), FocusRuntime.checklist(app).map { it["done"] })
         now = time(30, 1)
         assertEquals(listOf(true, false), FocusRuntime.checklist(app).map { it["done"] })
-        FocusRuntime.setCompleted(app, 2, true)
+        FocusRuntime.setCompleted(app, 2, true, JSONObject().put("time", now).put("title", "계획 종료"))
         assertEquals(setOf(1, 2), FocusCompletionSync.completed(app, "2026-11-29"))
         now = handoff
         assertTrue(FocusRuntime.checklist(app).isEmpty())
@@ -164,6 +263,8 @@ class ScheduleRuntimeTest {
         val startAlarm = JSONObject().put("time", start).put("planStart", start).put("title", "지금 할 계획")
         val endAlarm = JSONObject().put("time", now).put("planStart", start).put("title", "계획 종료")
         assertTrue(FocusRuntime.checklistForAlarm(app, startAlarm).isEmpty())
+        assertTrue(runCatching { FocusRuntime.setCompleted(app, 1, true, startAlarm) }.isFailure)
+        assertFalse(FocusRuntime.checklist(app).single()["done"] as Boolean)
         assertEquals(listOf(1), FocusRuntime.checklistForAlarm(app, endAlarm).map { it["id"] })
     }
 }

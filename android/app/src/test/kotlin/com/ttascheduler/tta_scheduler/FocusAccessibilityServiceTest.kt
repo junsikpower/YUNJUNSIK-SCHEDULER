@@ -48,7 +48,9 @@ class FocusAccessibilityServiceTest {
         app.getSharedPreferences("tta_focus", Context.MODE_PRIVATE).edit().putStringSet("apps", setOf(selected)).commit()
         val past = JSONObject().put("id", 1).put("time", now - 60_000L)
             .put("title", "지금 할 계획").put("body", "지난 계획").put("checkAt", now)
-        ScheduleRuntime.replace(app, JSONArray().put(past).toString(), 1)
+        val later = JSONObject().put("id", 2).put("time", now + 60_000L)
+            .put("title", "지금 할 계획").put("body", "다음 계획").put("checkAt", now + 120_000L)
+        ScheduleRuntime.replace(app, JSONArray().put(past).put(later).toString(), 1)
         ScheduleRuntime.dismiss(app)
 
         val controller = Robolectric.buildService(FocusAccessibilityService::class.java).create()

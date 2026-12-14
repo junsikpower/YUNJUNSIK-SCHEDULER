@@ -19,7 +19,23 @@ function pageIdentity(address) {
   return url.href;
 }
 
-function applySites(sites) {
+// Normal checks only affect the next navigation. An overnight transition
+// also covers a video already playing. Keep tabs open and use native history
+// so the user can go back later without sending or storing private URLs.
+async function coverOpenTabs() {
+  const matches = (url) => url && patterns.some((pattern) => pattern.test(url));
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.map(async (tab) => {
+    if (!matches(tab.pendingUrl || tab.url)) return;
+    // A user could have switched to an unrelated page during the query.
+    const live = await chrome.tabs.get(tab.id);
+    if (matches(live.pendingUrl || live.url)) {
+      await chrome.tabs.update(tab.id, { url: blockedUrl });
+    }
+  }));
+}
+
+function applySites(sites, overnight = false) {
   applying = applying.catch(console.error).then(async () => {
     const nextRules = sites.map((site, index) => makeRule(site, index + 1));
     const previousIds = rules.map((rule) => rule.id);
@@ -29,6 +45,7 @@ function applySites(sites) {
     });
     rules = nextRules;
     patterns = rules.map((rule) => new RegExp(rule.condition.regexFilter));
+    if (overnight && patterns.length > 0) await coverOpenTabs();
   });
   applying.catch(console.error);
 }
@@ -40,7 +57,7 @@ function connect() {
   socket = connection;
   connection.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data);
-    if (message.type === 'state') applySites(message.sites);
+    if (message.type === 'state') applySites(message.sites, message.overnight === true || message.recheckOpenTabs === true);
   });
   connection.addEventListener('close', () => {
     if (socket !== connection) return;

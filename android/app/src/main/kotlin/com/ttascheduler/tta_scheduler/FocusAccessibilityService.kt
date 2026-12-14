@@ -39,7 +39,7 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val name = event.packageName?.toString()
-            if (name != null && FocusRuntime.isSelected(this, name)) {
+            if (name != null && FocusRuntime.shouldWatch(this, name)) {
                 recentLaunch = Launch(name, event.windowId, SystemClock.elapsedRealtime())
             }
         }
@@ -62,7 +62,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         val hint = recentLaunch?.takeIf { now - it.elapsed < 1_000L }
         val foreground = foregroundPackage(hint)
-        val selected = foreground != null && FocusRuntime.isSelected(this, foreground)
+        val selected = foreground != null && FocusRuntime.shouldWatch(this, foreground)
         if (foreground != null && FocusRuntime.mustBlock(this, foreground)) {
             showOverlay(now)
         } else {

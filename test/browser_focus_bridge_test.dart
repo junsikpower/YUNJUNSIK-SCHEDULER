@@ -60,9 +60,12 @@ void main() {
   test(
     'local and remote checks update the Windows site block',
     () async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'tta_blocked_sites': <String>['youtube.com'],
+      });
       FirestoreService.useDatabaseForTests(FakeFirebaseFirestore());
-      await PlanCompletion.startWindows();
+      var now = DateTime(2026, 11, 29, 10);
+      await PlanCompletion.startWindows(clock: () => now);
       addTearDown(() async {
         await PlanCompletion.stopWindows();
         FirestoreService.useDatabaseForTests(null);
@@ -70,13 +73,23 @@ void main() {
       final bridge = PlanCompletion.browser;
       await bridge.start(listenPort: 0, openAlarmCenter: () {});
       addTearDown(bridge.stop);
-      final now = DateTime.now();
+
       await PlanCompletion.refresh([
         ScheduleEvent(
           id: 12,
-          time: now,
+          time: now.subtract(const Duration(hours: 1)),
+          checkAt: now,
           title: scheduleStartTitle,
           body: '지난 계획',
+          dateLabel: '',
+          sourceText: '',
+        ),
+        ScheduleEvent(
+          id: 14,
+          time: DateTime(2026, 11, 29, 11),
+          checkAt: DateTime(2026, 11, 29, 12),
+          title: scheduleStartTitle,
+          body: '마지막 계획',
           dateLabel: '',
           sourceText: '',
         ),
@@ -93,7 +106,7 @@ void main() {
       PlanCompletion.advanceWindowsReview(
         now.subtract(const Duration(milliseconds: 1)),
       );
-      await PlanCompletion.setSites([BlockedSite.parse('youtube.com')]);
+      await PlanCompletion.setSites([BlockedSite.parse('example.org')]);
       final socket = await WebSocket.connect(
         'ws://127.0.0.1:${bridge.boundPort}/focus',
         headers: {'Origin': BrowserFocusBridge.origin},
@@ -106,8 +119,10 @@ void main() {
       PlanCompletion.advanceWindowsReview(now);
       await PlanCompletion.refresh();
       expect(await states.moveNext(), isTrue);
-      expect(jsonDecode(states.current)['sites'], isNotEmpty);
-
+      expect(jsonDecode(states.current)['sites'].single['host'], 'youtube.com');
+      // A center/programmatic write cannot complete the plan.
+      await PlanCompletion.setCompleted(12, true, reviewAt: now);
+      expect(PlanCompletion.checklist.value.single.done, isFalse);
       PlanCompletion.setWindowsReviewOpen(true);
       expect(await states.moveNext(), isTrue);
       expect(jsonDecode(states.current)['sites'], isEmpty);
@@ -134,8 +149,35 @@ void main() {
         isTrue,
       );
       expect(jsonDecode(states.current)['sites'], isNotEmpty);
-      await PlanCompletion.setCompleted(12, true);
+      PlanCompletion.setWindowsReviewOpen(true);
+      await PlanCompletion.setCompleted(12, true, reviewAt: now);
+      PlanCompletion.setWindowsReviewOpen(false);
       expect(PlanCompletion.checklist.value.single.done, isTrue);
+      expect(await states.moveNext(), isTrue);
+      expect(jsonDecode(states.current)['sites'], isEmpty);
+      now = DateTime(2026, 11, 29, 12);
+      PlanCompletion.setWindowsReviewOpen(true);
+      await PlanCompletion.refresh();
+      expect(await states.moveNext(), isTrue);
+      expect(jsonDecode(states.current)['sites'].single['host'], 'example.org');
+      expect(jsonDecode(states.current)['overnight'], isTrue);
+      await PlanCompletion.setCompleted(14, true, reviewAt: now);
+      expect(PlanCompletion.checklist.value.every((r) => r.done), isTrue);
+      PlanCompletion.setWindowsReviewOpen(false);
+      await PlanCompletion.setSites([]);
+      now = DateTime(2026, 11, 30, 8, 29, 59);
+      await PlanCompletion.refresh();
+      final probe = await WebSocket.connect(
+        'ws://127.0.0.1:${bridge.boundPort}/focus',
+        headers: {'Origin': BrowserFocusBridge.origin},
+      );
+      expect(
+        jsonDecode(await probe.first)['sites'].single['host'],
+        'example.org',
+      );
+      await probe.close();
+      now = DateTime(2026, 11, 30, 8, 30);
+      await PlanCompletion.refresh();
       expect(await states.moveNext(), isTrue);
       expect(jsonDecode(states.current)['sites'], isEmpty);
     },

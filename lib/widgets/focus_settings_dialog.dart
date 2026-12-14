@@ -16,6 +16,8 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
   bool _enabled = false;
   bool _connected = false;
   int _pendingChecks = 0;
+  bool _overnight = false;
+  bool _activeSelection = false;
   bool _busy = false;
   String? _error;
   String _search = '';
@@ -48,6 +50,8 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
         _enabled = settings.enabled;
         _connected = settings.connected;
         _pendingChecks = settings.pendingChecks;
+        _overnight = settings.overnight;
+        _activeSelection = settings.activeSelection;
         _error = null;
       });
     } catch (_) {
@@ -83,7 +87,11 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
   String get _status {
     if (!_enabled) return '앱 선택 후 접근성 설정에서 스케줄러 앱 차단을 켜주세요.';
     if (!_connected) return '접근성 서비스에 연결되지 않았어요. 설정에서 차단을 다시 켜주세요.';
-    if (_selected.isEmpty) return '접근성이 연결됐어요. 차단할 앱을 선택하세요.';
+    if (_activeSelection && _overnight) return '마지막 계획 종료 · 다음 하루 브리핑까지 차단 중';
+    if (!_activeSelection && _selected.isNotEmpty) {
+      return '선택한 앱은 다음 계획이 시작되면 적용돼요.';
+    }
+    if (!_activeSelection) return '접근성이 연결됐어요. 차단할 앱을 선택하세요.';
     if (_pendingChecks == 0) return '차단 준비 완료. 오늘의 미완료 계획이 생기면 선택한 앱을 차단해요.';
     return '차단 중 · 오늘의 미완료 계획 $_pendingChecks개';
   }
@@ -107,6 +115,7 @@ class _FocusSettingsDialogState extends State<FocusSettingsDialog>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (_apps != null) Text(_status),
+            const Text('변경은 다음 계획 시작부터 적용돼요. 다음 날 계획이 없으면 차단이 유지돼요.'),
             if (_apps != null && !_connected)
               TextButton(
                 onPressed: _openAccessibility,

@@ -46,6 +46,7 @@ class NotificationService {
   static final _logs = <String>[];
   static final _disabled = <int>{};
   static List<ScheduleEvent> _events = [];
+  static final scheduledEvents = ValueNotifier<List<ScheduleEvent>>(const []);
   static Timer? _ticker;
   static DateTime? _checkpoint;
   static Future<void> _queue = Future.value();
@@ -70,6 +71,8 @@ class NotificationService {
     _refreshing = false;
     _generation = 0;
     _events = [];
+    scheduledEvents.value = const [];
+    currentRevision = 0;
     onReconcile = null;
     onWeeklyFallback = null;
     _fallbackAt = null;
@@ -247,8 +250,6 @@ class NotificationService {
         })
         .then((_) async {
           if (generation != _generation) return;
-          _events = events;
-          _fallbackAt = fallbackAt;
           final now = DateTime.now();
           final future = events
               .where((e) => e.time.isAfter(now) && !_disabled.contains(e.id))
@@ -269,9 +270,17 @@ class NotificationService {
                   'weeklyFallbackAt': fallbackAt?.millisecondsSinceEpoch ?? 0,
                   'disabled': _disabled.toList(),
                 });
+            if (result?['ignored'] == true) return;
             _success = (result?['scheduled'] as num?)?.toInt() ?? 0;
           }
+          // Commit only the newest accepted plan to all runtime consumers.
+          if (generation != _generation) return;
+          _events = events;
+          _fallbackAt = fallbackAt;
           await _pump(updatedEvents: events);
+          if (generation == _generation) {
+            scheduledEvents.value = List.unmodifiable(events);
+          }
           await refreshDiagnostics();
         });
     _queue = operation;
@@ -337,8 +346,14 @@ class NotificationService {
             title: event.title,
             body: event.body,
           );
-          notification.onClick = () =>
+          notification.onClick = () {
+            if (isPlanReview(_events, event) &&
+                _events.any((e) => e.id == event.id)) {
+              _showInAppPopup(event);
+            } else {
               editRequestNotifier.value = event.toJson();
+            }
+          };
           await notification.show();
         }
       }
@@ -427,7 +442,9 @@ class NotificationService {
     final context = scheduleNavigatorKey.currentContext;
     final navigator = scheduleNavigatorKey.currentState;
     if (!event.isDigest && context != null && navigator != null) {
-      if (Platform.isWindows) PlanCompletion.setWindowsReviewOpen(true);
+      if (Platform.isWindows) {
+        PlanCompletion.setWindowsReviewOpen(isPlanReview(_events, event));
+      }
       _popupEvent.value = event;
       if (_popupRoute?.isActive == true) return;
       if (Platform.isWindows) unawaited(windowManager.show());
@@ -445,11 +462,10 @@ class NotificationService {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(current.body),
-                  PlanChecklist(
-                    before: current.title == '계획 종료'
-                        ? current.time.add(const Duration(milliseconds: 1))
-                        : current.planStart ?? current.time,
-                  ),
+                  if (isPlanReview(_events, current))
+                    PlanChecklist(
+                      before: current.time.add(const Duration(milliseconds: 1)),
+                    ),
                 ],
               ),
               actions: [

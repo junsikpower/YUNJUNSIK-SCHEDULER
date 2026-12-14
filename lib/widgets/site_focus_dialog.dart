@@ -96,6 +96,9 @@ class _SiteFocusDialogState extends State<SiteFocusDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const Text(
+              '변경은 다음 계획 시작부터 적용돼요. 마지막 계획이 끝나면 다음 하루 브리핑까지 차단돼요. 다음 날 계획이 없으면 차단이 유지돼요.',
+            ),
             StreamBuilder<bool>(
               stream: PlanCompletion.browser.connections,
               initialData: PlanCompletion.browser.connected,

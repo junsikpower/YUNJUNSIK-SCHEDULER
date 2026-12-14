@@ -21,29 +21,52 @@ class PlanChecklist extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (limit != null) const Divider(height: 28),
-            Text('계획 완료 체크', style: Theme.of(context).textTheme.titleSmall),
+            Text(
+              limit == null ? '계획 완료 현황' : '계획 종료 · 완료 체크',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            if (limit == null) const Text('완료 여부는 계획 종료 알림에서 변경할 수 있어요.'),
             if (items.isEmpty)
-              const Text('아직 체크할 계획이 없어요. 계획 시간이 지나면 여기에 표시돼요.')
+              const Text('시간이 지난 계획이 여기에 표시돼요.')
             else ...[
               Text(remaining == 0 ? '모두 완료했어요.' : '미완료 $remaining개'),
               for (final item in items)
-                CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: Text(item.label),
-                  value: item.done,
-                  onChanged: (value) async {
-                    try {
-                      await PlanCompletion.setCompleted(item.id, value == true);
-                    } catch (_) {
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('완료 기록을 저장할 수 없어요.')),
-                      );
-                    }
-                  },
-                ),
+                if (limit == null)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      item.done
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                      semanticLabel: item.done ? '완료' : '미완료',
+                    ),
+                    title: Text(item.label),
+                  )
+                else
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(item.label),
+                    value: item.done,
+                    onChanged: (value) async {
+                      try {
+                        await PlanCompletion.setCompleted(
+                          item.id,
+                          value == true,
+                          reviewAt: limit.subtract(
+                            const Duration(milliseconds: 1),
+                          ),
+                        );
+                      } catch (_) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('완료 기록을 저장할 수 없어요.')),
+                        );
+                      }
+                    },
+                  ),
             ],
           ],
         );

@@ -3,12 +3,11 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
-import '../engine/firestore_service.dart';
-import '../engine/schedule_parser.dart';
 import '../engine/schedule_events.dart';
 import '../engine/notification_service.dart';
 import '../widgets/focus_settings_dialog.dart';
 import '../widgets/plan_checklist.dart';
+import '../widgets/emergency_pause_control.dart';
 import '../widgets/site_focus_dialog.dart';
 
 /// 알람 센터 화면
@@ -40,8 +39,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen>
     with WidgetsBindingObserver {
   final Map<int, bool> _alarmEnabled = {};
   late final Timer _clockTimer;
-  String? _scheduleText;
-  List<ScheduleEvent> _events = [];
+  List<ScheduleEvent> _events = const [];
   DateTime? _nextAlarm, _lastRender;
 
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
@@ -95,23 +93,10 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen>
           ],
         ),
       ),
-      body: StreamBuilder<Map<String, dynamic>?>(
-        stream: FirestoreService.watchActiveData(),
-        initialData: FirestoreService.latestActiveData,
-        builder: (context, snapshot) {
-          final data = snapshot.data ?? const <String, dynamic>{};
-
-          final mainText = data['text'] as String? ?? '';
-          final archives = FirestoreService.safeParseArchives(data['archives']);
-
-          final combined = [
-            mainText,
-            ...archives.map((archive) => archive['content'] ?? ''),
-          ].join('\n\n');
-          if (_scheduleText != combined) {
-            _scheduleText = combined;
-            _events = buildScheduleEvents(ScheduleParser.parse(combined));
-          }
+      body: ValueListenableBuilder<List<ScheduleEvent>>(
+        valueListenable: NotificationService.scheduledEvents,
+        builder: (context, events, _) {
+          _events = events;
           final alarms = _buildAlarmItems(_now);
           _syncEnabledState(alarms);
 
@@ -123,6 +108,7 @@ class _AlarmCenterScreenState extends State<AlarmCenterScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const PlanChecklist(),
+                    const EmergencyPauseControl(),
                     if (Platform.isWindows || Platform.isAndroid)
                       TextButton.icon(
                         icon: Icon(

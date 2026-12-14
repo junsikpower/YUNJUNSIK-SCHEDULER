@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'windows_firestore_writer.dart';
 import 'schedule_parser.dart';
 import 'schedule_events.dart';
@@ -99,6 +100,8 @@ class FirestoreService {
           ? await WindowsFirestoreWriter(
               Firebase.app().options.projectId,
               Firebase.app().options.apiKey,
+              idToken: () async =>
+                  FirebaseAuth.instance.currentUser?.getIdToken(),
             ).save(
               userId: _userId,
               docId: docId,

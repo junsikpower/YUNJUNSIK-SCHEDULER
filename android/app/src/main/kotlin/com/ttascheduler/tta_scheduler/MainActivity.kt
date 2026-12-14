@@ -29,16 +29,20 @@ class MainActivity : FlutterActivity() {
                     "status" -> result.success(ScheduleRuntime.status(this))
                     "setMonitorEnabled" -> { ScheduleRuntime.setMonitorEnabled(this, call.argument<Boolean>("enabled") == true); result.success(ScheduleRuntime.status(this)) }
                     "syncNow" -> ScheduleRuntime.sync(this) { result.success(ScheduleRuntime.status(this)) }
+                    "authReady" -> {
+                        FocusCompletionSync.start(this)
+                        ScheduleRuntime.startMonitor(this)
+                        ScheduleRuntime.sync(this) {}
+                        result.success(null)
+                    }
                     "requestBatteryPermission" -> { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))); result.success(null) }
                     "openAppSettings" -> { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))); result.success(null) }
                     "takeEditRequest" -> result.success(takeEdit())
                     "takeAlarmCenterRequest" -> result.success(takeAlarmCenter())
                     "planChecklist" -> result.success(FocusRuntime.checklist(this))
-                    "setPlanCompleted" -> {
-                        FocusRuntime.setCompleted(this, call.argument<Number>("id")!!.toInt(), call.argument<Boolean>("done") == true)
-                        result.success(null)
-                    }
                     "focusSettings" -> result.success(FocusRuntime.settings(this))
+                    "emergencyPause" -> result.success(FocusRuntime.emergencyPause(this))
+                    "startEmergencyPause" -> { FocusRuntime.emergencyPause(this, start = true); result.success(null) }
                     "setBlockedApps" -> {
                         FocusRuntime.setApps(this, requireNotNull(call.arguments<List<String>>()))
                         result.success(null)

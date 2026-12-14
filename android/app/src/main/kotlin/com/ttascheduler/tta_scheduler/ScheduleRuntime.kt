@@ -45,8 +45,11 @@ object ScheduleRuntime {
         for (i in 0 until next.length()) { next.getJSONObject(i).getInt("id"); next.getJSONObject(i).getLong("time") }
         val shown = prefs(c).getInt("shownGeneralId", -1)
         if (shown >= 0 && (0 until next.length()).none { next.getJSONObject(it).getInt("id") == shown }) dismiss(c)
-        for (e in events(c)) alarms(c).cancel(pending(c, e.getInt("id")))
+        val oldEvents = events(c)
+        FocusRuntime.observeSchedule(c, oldEvents)
+        for (e in oldEvents) alarms(c).cancel(pending(c, e.getInt("id")))
         prefs(c).edit().putString("events", raw).apply { if (revision > 0) putLong("appliedRevision", revision) }.commit()
+        FocusRuntime.observeSchedule(c, (0 until next.length()).map { next.getJSONObject(it) })
         if (weeklyFallbackAt != null) WeeklyFallbackRuntime.observe(c, weeklyFallbackAt, revision)
         var count = 0
         val now = clock()
@@ -198,13 +201,15 @@ object ScheduleRuntime {
             .addAction(Notification.Action.Builder(null, "계획 수정", editIntent(c, e)).build())
             .addAction(Notification.Action.Builder(null, "닫기", dismissIntent(c, e)).build())
         if (!e.optBoolean("isDigest")) {
-            builder.addAction(Notification.Action.Builder(null, "완료 체크", FocusRuntime.centerIntent(c)).build())
-        }
-        if (!e.optBoolean("isDigest") && (Build.VERSION.SDK_INT < 34 || notices(c).canUseFullScreenIntent())) {
             val full = PendingIntent.getActivity(c, 21006, Intent(c, ScheduleAlarmActivity::class.java)
                 .putExtra("event", e.toString()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            builder.setFullScreenIntent(full, true)
+            if (FocusRuntime.checklistForAlarm(c, e).isNotEmpty()) {
+                builder.addAction(Notification.Action.Builder(null, "완료 체크", full).build())
+            }
+            if (Build.VERSION.SDK_INT < 34 || notices(c).canUseFullScreenIntent()) {
+                builder.setFullScreenIntent(full, true)
+            }
         }
         return builder.build()
     }
@@ -291,7 +296,7 @@ private fun card(c: Context, event: JSONObject, close: () -> Unit, edit: () -> U
                 }
             })
             addView(TextView(c).apply {
-                text = "오늘의 지난 계획"; textSize = 14f
+                text = "계획 종료 · 완료 체크"; textSize = 14f
                 setTextColor(Color.rgb(45, 105, 178)); setPadding(0, dp(12), 0, 0)
             })
             val height = minOf(dp(200), c.resources.displayMetrics.heightPixels / 3)
@@ -308,7 +313,7 @@ private fun card(c: Context, event: JSONObject, close: () -> Unit, edit: () -> U
                             minHeight = dp(48)
                             setTextColor(Color.rgb(37, 53, 73))
                             setOnClickListener {
-                                try { FocusRuntime.setCompleted(c, id, isChecked) }
+                                try { FocusRuntime.setCompleted(c, id, isChecked, event) }
                                 catch (_: IllegalStateException) {
                                     isChecked = !isChecked
                                     Toast.makeText(c, "완료 기록을 저장할 수 없어요.", Toast.LENGTH_SHORT).show()

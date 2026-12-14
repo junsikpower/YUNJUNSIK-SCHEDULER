@@ -12,6 +12,10 @@ void main() {
         var reads = 0, commits = 0;
         final writes = <Map<String, dynamic>>[];
         server.listen((request) async {
+          expect(
+            request.headers.value(HttpHeaders.authorizationHeader),
+            'Bearer synthetic-token',
+          );
           request.response.headers.contentType = ContentType.json;
           if (request.method == 'GET') {
             reads++;
@@ -52,6 +56,7 @@ void main() {
         final writer = WindowsFirestoreWriter(
           'test',
           '',
+          idToken: () async => 'synthetic-token',
           origin: Uri.parse('http://127.0.0.1:${server.port}'),
         );
         try {

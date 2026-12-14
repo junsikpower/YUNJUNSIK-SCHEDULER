@@ -7,12 +7,17 @@ class RevisionMismatch implements Exception {
 }
 
 /// Atomic REST commit with an updateTime precondition. Uses the same existing
-/// unauthenticated client/rules model; never uses an administrator credential.
+/// user session as the SDK; never uses an administrator credential.
 class WindowsFirestoreWriter {
   final String projectId, apiKey;
   final Uri origin;
-  WindowsFirestoreWriter(this.projectId, this.apiKey, {Uri? origin})
-    : origin = origin ?? Uri.parse('https://firestore.googleapis.com');
+  final Future<String?> Function() idToken;
+  WindowsFirestoreWriter(
+    this.projectId,
+    this.apiKey, {
+    Uri? origin,
+    required this.idToken,
+  }) : origin = origin ?? Uri.parse('https://firestore.googleapis.com');
   String get database => 'projects/$projectId/databases/(default)';
   static Map<String, dynamic> value(Object? input) {
     if (input == null) return {'nullValue': null};
@@ -48,6 +53,10 @@ class WindowsFirestoreWriter {
     required List<String> chunks,
     required String hash,
   }) async {
+    final token = await idToken();
+    if (token == null || token.isEmpty) {
+      throw StateError('스케줄러 로그인 후 클라우드에 저장할 수 있어요.');
+    }
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     Future<(int, Map<String, dynamic>)> request(
@@ -62,6 +71,8 @@ class WindowsFirestoreWriter {
       final req = await client
           .openUrl(method, uri)
           .timeout(const Duration(seconds: 20));
+      req.followRedirects = false;
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       if (body != null) {
         req.headers.contentType = ContentType.json;
         req.write(jsonEncode(body));

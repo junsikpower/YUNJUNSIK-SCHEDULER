@@ -15,6 +15,7 @@ import 'engine/notification_service.dart';
 import 'engine/firestore_service.dart';
 import 'widgets/planner_brand.dart';
 import 'widgets/mobile_workspace.dart';
+import 'widgets/scheduler_sign_in.dart';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 
 @pragma('vm:entry-point')
@@ -106,7 +107,7 @@ class TtaSchedulerApp extends StatelessWidget {
       title: '윤준식 스케줄러 ',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme,
-      home: const MainShell(),
+      home: const SchedulerSignIn(child: MainShell()),
     );
   }
 }

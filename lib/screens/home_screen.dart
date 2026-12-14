@@ -41,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _currentText = '';
   List<Map<String, String>> _archives = []; // 💡 보관된 내부 섹션 목록
   bool _isSaving = false; // 저장 중 여부
+  bool _saveAgain = false;
   bool _isRestoringArchive = false;
   bool _isLoading = true; // 불러오는 중 여부
   bool _hasSelection = false; // 💡 텍스트가 드래그(선택) 되었는지 여부
@@ -53,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _lastSubmittedText;
   bool _wasComposing = false;
   int _revision = 0;
+  int _appliedCloudRevision = -1;
   bool _wholeDocumentMode = false;
   bool _editorFocused = false;
   bool _mobileEditing = false;
@@ -530,7 +532,11 @@ class _HomeScreenState extends State<HomeScreen> {
       if (incomingData == null || !mounted) return;
 
       final incomingRevision = (incomingData['revision'] as num?)?.toInt() ?? 0;
-      if (incomingRevision < _revision) return;
+      if (incomingRevision < _revision ||
+          incomingRevision < NotificationService.currentRevision ||
+          incomingRevision < _appliedCloudRevision) {
+        return;
+      }
       final incomingText = incomingData['text'] as String? ?? '';
       // A local unsaved draft based on this revision is not a remote conflict.
       // In particular, keep its archive move intact across a crash/restart.
@@ -575,7 +581,8 @@ class _HomeScreenState extends State<HomeScreen> {
         }
 
         // 핵심: 클라우드 텍스트 변경 시 이 기기에서도 시스템 알림 재예약
-        if (changed || _pendingRemote != null) {
+        if (changed || incomingRevision > _appliedCloudRevision) {
+          _appliedCloudRevision = incomingRevision;
           NotificationService.currentRevision = incomingRevision;
           await NotificationService.scheduleDocument(
             incomingText,
@@ -591,7 +598,10 @@ class _HomeScreenState extends State<HomeScreen> {
   // ─── 저장 버튼 동작 ─────────────────────────────────────────
   Future<void> _onSave() async {
     if (widget.preview) return;
-    if (_isSaving) return;
+    if (_isSaving) {
+      _saveAgain = _controller.text != _lastSubmittedText;
+      return;
+    }
     if (_pendingRemote != null) {
       await _resolveRemote();
       return;
@@ -611,7 +621,9 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       _revision = savedRevision;
-      NotificationService.currentRevision = _revision;
+      _appliedCloudRevision = savedRevision;
+      final superseded = savedRevision < NotificationService.currentRevision;
+      if (!superseded) NotificationService.currentRevision = savedRevision;
       if (_controller.text != submittedText) {
         await FirestoreService.saveEditorDraft(
           _controller.text,
@@ -622,9 +634,11 @@ class _HomeScreenState extends State<HomeScreen> {
       _lastSyncedText = submittedText;
       _isDirty = _controller.text != submittedText;
       // 💡 저장 성공 시, 백그라운드 & 인앱 실제 알람 스케줄 예약
-      await NotificationService.scheduleDocument(submittedText, _archives);
+      if (!superseded) {
+        await NotificationService.scheduleDocument(submittedText, _archives);
+      }
 
-      if (mounted) {
+      if (mounted && !_saveAgain) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('계획을 서랍에 담았어요'),
@@ -658,7 +672,12 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _isSaving = false);
+      final retry = _saveAgain;
+      _saveAgain = false;
+      if (mounted) {
+        setState(() => _isSaving = false);
+        if (retry) unawaited(_onSave());
+      }
     }
   }
 
@@ -1046,7 +1065,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         Padding(
           padding: const EdgeInsets.only(right: 16, top: 8, bottom: 8),
-          child: _isSaving
+          child: _isSaving && !_isDirty
               ? const Padding(
                   padding: EdgeInsets.all(12),
                   child: SizedBox(
@@ -1059,7 +1078,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 )
               : PlannerButton(
-                  label: '저장',
+                  label: _isSaving ? '수정본 저장' : '저장',
                   icon: Icons.check_rounded,
                   isSmall: true,
                   onPressed: _onSave, // 이제 진짜 파이어베이스에 저장!

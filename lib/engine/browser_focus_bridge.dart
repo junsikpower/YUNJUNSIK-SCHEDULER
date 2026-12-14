@@ -117,8 +117,17 @@ class BrowserFocusBridge {
     });
   }
 
-  void update(Iterable<BlockedSite> sites) {
-    final next = jsonEncode({'type': 'state', 'sites': sites.toList()});
+  void update(
+    Iterable<BlockedSite> sites, {
+    bool overnight = false,
+    bool recheckOpenTabs = false,
+  }) {
+    final next = jsonEncode({
+      'type': 'state',
+      'sites': sites.toList(),
+      if (overnight) 'overnight': true,
+      if (recheckOpenTabs) 'recheckOpenTabs': true,
+    });
     if (next == _state) return;
     _state = next;
     _broadcast(_state);

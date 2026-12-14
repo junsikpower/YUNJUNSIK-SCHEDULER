@@ -15,6 +15,8 @@ class ScheduleEvent {
   final DateTime? checkAt;
   final DateTime? sectionDate;
   final DateTime? sectionUntil;
+  // Actual end of the last plan, even when checkAt is shortened by overlap.
+  final DateTime? sectionEnd;
   const ScheduleEvent({
     required this.id,
     required this.time,
@@ -27,6 +29,7 @@ class ScheduleEvent {
     this.checkAt,
     this.sectionDate,
     this.sectionUntil,
+    this.sectionEnd,
   });
 
   DateTime get checklistDate => sectionDate ?? time;
@@ -46,6 +49,7 @@ class ScheduleEvent {
     if (checkAt != null) 'checkAt': checkAt!.millisecondsSinceEpoch,
     if (sectionDate != null)
       'sectionDay': sectionDate!.toIso8601String().split('T').first,
+    if (sectionEnd != null) 'sectionEnd': sectionEnd!.millisecondsSinceEpoch,
     if (sectionUntil != null)
       'sectionUntil': sectionUntil!.millisecondsSinceEpoch,
   };
@@ -70,12 +74,42 @@ DateTime checklistSection(List<ScheduleEvent> events, DateTime now) {
   return overnight ?? today;
 }
 
+DateTime? latestStartedSection(Iterable<ScheduleEvent> events, DateTime now) {
+  DateTime? latest;
+  for (final event in events) {
+    if (event.title != scheduleStartTitle || event.time.isAfter(now)) continue;
+    final date = event.checklistDate;
+    if (latest == null || date.isAfter(latest)) latest = date;
+  }
+  return latest == null
+      ? null
+      : DateTime(latest.year, latest.month, latest.day);
+}
+
+/// The next start can occupy the same alarm slot as an explicit or implicit
+/// end. Only a genuine review boundary can expose editable completion rows.
+bool isPlanReview(Iterable<ScheduleEvent> events, ScheduleEvent alarm) {
+  if (alarm.isDigest) return false;
+  return alarm.title == '계획 종료' ||
+      events.any(
+        (e) =>
+            e.title == scheduleStartTitle &&
+            (e.checkAt ?? e.time) == alarm.time &&
+            (e.time.isBefore(alarm.time) || e.id == alarm.id),
+      );
+}
+
 Iterable<ScheduleEvent> retainedScheduleEvents(
   List<ScheduleEvent> events,
   DateTime now,
 ) sync* {
+  // Keep the latest started section until another starts. This also covers
+  // multi-day gaps and the half-hour between editor handoff and briefing.
+  // Past rows are only data for the blocker, never re-armed as alarms.
+  final latest = latestStartedSection(events, now);
   for (final event in events) {
     if (event.time.isAfter(now) ||
+        (latest != null && event.isChecklistItemOn(latest)) ||
         event.isChecklistItemOn(now) ||
         (event.title == scheduleStartTitle &&
             event.sectionUntil?.isAfter(now) == true)) {
@@ -195,6 +229,7 @@ List<ScheduleEvent> buildScheduleEvents(List<DayPlan> plans) {
         checkAt: checkAt,
         sectionDate: plan.parsedDate,
         sectionUntil: sectionCutoffs[plan.parsedDate],
+        sectionEnd: kind == 'start' ? sectionEnds[plan.parsedDate] : null,
       ),
     );
   }
